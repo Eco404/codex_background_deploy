@@ -73,7 +73,9 @@ def check(name, condition):
 
 def command(*args, allowed=(0,), timeout=50, installed=False):
     base = BASE
+    working_dir = INSTALLER
     if installed:
+        working_dir = HOME
         base = [
             str(RUNTIME / "codex-bg"),
             "--home",
@@ -83,8 +85,8 @@ def command(*args, allowed=(0,), timeout=50, installed=False):
         ]
     completed = subprocess.run(
         [*base, *args],
-        env=ENV,
-        cwd=ROOT,
+        env={**ENV, "PWD": str(working_dir)},
+        cwd=working_dir,
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -107,6 +109,23 @@ def command(*args, allowed=(0,), timeout=50, installed=False):
 
 def state():
     return json.loads((RUNTIME / "state.json").read_text())
+
+
+def check_runtime_working_directories(stage):
+    supervisor = json.loads((RUNTIME / "run/supervisor.json").read_text())["pid"]
+    child = json.loads((RUNTIME / "run/control.json").read_text())["child"]["pid"]
+    for name, pid in [("supervisor", supervisor), ("CLI", child)]:
+        process = Path("/proc") / str(pid)
+        cwd = (process / "cwd").readlink()
+        env = dict(
+            item.split(b"=", 1)
+            for item in (process / "environ").read_bytes().split(b"\0")
+            if b"=" in item
+        )
+        check(
+            f"{name} uses persistent HOME as cwd and PWD {stage}",
+            cwd == HOME and cwd.is_dir() and env.get(b"PWD") == str(HOME).encode(),
+        )
 
 
 def own_processes():
@@ -475,6 +494,7 @@ try:
     )
     required_backups = [binding["backup_id"] for binding in state()["bindings"]]
     check("both originals remain registered before installer removal", len(required_backups) == 2)
+    check_runtime_working_directories("before installer removal")
 
     # Delete only the dedicated installer fixture, never PROJECT or its data.
     # All following commands use the independently installed executable and
@@ -487,10 +507,29 @@ try:
     )
     shutil.rmtree(INSTALLER)
     check("entire fixture installer was removed", not INSTALLER.exists())
+    check_runtime_working_directories("after installer removal")
     check(
         "installed program remains healthy without its installer",
         "initialize 正常" in command("status", installed=True).stdout,
     )
+    before_removal_crash = json.loads(control_file.read_text())
+    removal_crash_pid = before_removal_crash["child"]["pid"]
+    check("post-removal crash target belongs to isolated test", removal_crash_pid in own_processes())
+    os.kill(removal_crash_pid, signal.SIGKILL)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        removal_recovered = json.loads(control_file.read_text())
+        if (removal_recovered["status"] == "running"
+                and removal_recovered.get("child", {}).get("pid") != removal_crash_pid):
+            break
+        time.sleep(0.1)
+    check(
+        "real Codex automatically recovers after installer removal",
+        removal_recovered["status"] == "running"
+        and removal_recovered["retries"] == before_removal_crash["retries"] + 1
+        and removal_recovered.get("last_exit", {}).get("signal") == "SIGKILL",
+    )
+    check_runtime_working_directories("after post-removal crash recovery")
     for backup_id in required_backups:
         command("backup", "verify", backup_id, installed=True)
     check(

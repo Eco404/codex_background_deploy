@@ -246,7 +246,8 @@ func (a *App) runSupervisedCodex(ctx context.Context, generation, codexPath, cod
 	log := a.RuntimeLog("app-server")
 	defer log.Close()
 	cmd := exec.Command(codexPath, "app-server", "--listen", "unix://"+a.P.Socket)
-	cmd.Env = runtimeEnv(runtimeHome, codexHome)
+	cmd.Dir = runtimeHome
+	cmd.Env = append(runtimeEnv(runtimeHome, codexHome), "PWD="+cmd.Dir)
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL}
 	cmd.WaitDelay = time.Second

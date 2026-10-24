@@ -24,7 +24,55 @@ func codexappExecutable(c *Component) string {
 	return filepath.Join(c.Path, "node_modules", ".bin", "codexapp")
 }
 
-// Detect an external process by an exact argv token resolved to the executable.
+// Match the executable or Node's script, never paths passed to another program
+// (including this installer's --path argument).
+func codexappCommandMatches(argv []string, target string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	matches := func(path string) bool {
+		if !filepath.IsAbs(path) {
+			return false
+		}
+		resolved, err := filepath.EvalSymlinks(path)
+		return err == nil && resolved == target
+	}
+	if matches(argv[0]) {
+		return true
+	}
+	if name := filepath.Base(argv[0]); name != "node" && name != "nodejs" {
+		return false
+	}
+	for i := 1; i < len(argv); i++ {
+		arg := argv[i]
+		switch arg {
+		case "--":
+			return i+1 < len(argv) && matches(argv[i+1])
+		case "-e", "--eval", "-p", "--print", "-c", "--check":
+			return false // These modes do not run the supplied app as a server.
+		case "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions":
+			i++ // A preload or other option value is not the entry script.
+			continue
+		case "--inspect", "--inspect-brk", "--inspect-wait", "--trace-warnings", "--no-warnings", "--enable-source-maps":
+			continue
+		}
+		if strings.HasPrefix(arg, "--eval=") || strings.HasPrefix(arg, "--print=") ||
+			strings.HasPrefix(arg, "-e") || strings.HasPrefix(arg, "-p") {
+			return false
+		}
+		if strings.HasPrefix(arg, "--") && strings.Contains(arg, "=") {
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			// Unknown options may consume the following path. Do not guess that
+			// their value is an executable entry.
+			return false
+		}
+		return matches(arg)
+	}
+	return false
+}
+
 // We never adopt or signal a process merely because its command contains a name.
 func (a *App) codexappExternalRunning(ctx context.Context, c *Component) (bool, error) {
 	target := codexappExecutable(c)
@@ -48,14 +96,8 @@ func (a *App) codexappExternalRunning(ctx context.Context, c *Component) (bool, 
 			if e != nil {
 				continue
 			}
-			for _, arg := range strings.Split(string(argv), "\x00") {
-				if !filepath.IsAbs(arg) {
-					continue
-				}
-				resolved, e := filepath.EvalSymlinks(arg)
-				if e == nil && resolved == target {
-					return true, nil
-				}
+			if codexappCommandMatches(strings.Split(string(argv), "\x00"), target) {
+				return true, nil
 			}
 		}
 		return false, nil
@@ -73,7 +115,7 @@ func (a *App) codexappExternalRunning(ctx context.Context, c *Component) (bool, 
 		if pid == os.Getpid() || (pid == expected.PID && componentProcessMatches(expected)) {
 			continue
 		}
-		if strings.Contains(strings.Join(fields[1:], " "), target) {
+		if codexappCommandMatches(fields[1:], target) {
 			return true, nil
 		}
 	}

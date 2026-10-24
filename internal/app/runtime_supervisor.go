@@ -159,7 +159,10 @@ func (a *App) Start(ctx context.Context) error {
 				}
 			}
 			cmd := exec.Command(a.P.Binary(), "--home", a.P.Home, "--runtime", a.P.Runtime, "serve")
-			cmd.Env = runtimeEnv(a.P.Home, a.S.CodexHome)
+			// The installer directory is disposable. Detached processes must not
+			// retain it as their working directory or advertise it through PWD.
+			cmd.Dir = a.P.Home
+			cmd.Env = append(runtimeEnv(a.P.Home, a.S.CodexHome), "PWD="+cmd.Dir)
 			cmd.Stdin = nil
 			// The launcher exits immediately; never pipe a detached process back
 			// into Go copier goroutines owned by this short-lived launcher.
