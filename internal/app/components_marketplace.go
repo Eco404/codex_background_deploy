@@ -167,7 +167,7 @@ func (a *App) planMarketplace(inv Inventory) error {
 		if sameGallery(gallery, []byte(microsoftGallery)) {
 			fmt.Fprintf(a.Out, "插件源: 已是微软官方源，复用现状，不创建恢复备份\n目标: %s\n", inv.CodeServerProduct)
 		} else {
-			fmt.Fprintf(a.Out, "插件源: %s 的 extensionsGallery → 微软官方 Marketplace\n备份: %s/backups；关闭选项时恢复原插件源\n", inv.CodeServerProduct, a.P.Data)
+			fmt.Fprintf(a.Out, "插件源: %s 的 extensionsGallery → 微软官方 Marketplace\n恢复原件: %s/backups；关闭选项时恢复原插件源\n", inv.CodeServerProduct, a.maintenanceRoot())
 		}
 		fmt.Fprintln(a.Out, "影响此 code-server 的整个插件库。需手动重启 code-server 后生效；不安装任何插件。")
 	}

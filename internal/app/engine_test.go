@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +20,9 @@ func engineApp(t *testing.T) *App {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	a, e := New(filepath.Join(dir, "h"), filepath.Join(dir, "i"), filepath.Join(dir, "r"))
 	if e != nil {
+		t.Fatal(e)
+	}
+	if e := os.MkdirAll(a.P.Installer, 0700); e != nil {
 		t.Fatal(e)
 	}
 	a.P.Socket = filepath.Join(dir, "s")
@@ -110,21 +112,6 @@ func TestEngineAtomicReplacementFailureLeavesOriginal(t *testing.T) {
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), ".codex-bg-replace-") {
 			t.Fatal("atomic temp leaked")
-		}
-	}
-}
-func TestEngineJSONCMigrationPreservesOtherBytes(t *testing.T) {
-	original := []byte("{\n  \"token\": \"private-secret\", // preserve\n  \"url\": \"https://example/a,}?comment=/*x*/\",\n  \"chatgpt.cliExecutable\": \"/old/wrapper\", // old path\n}\n")
-	result, e := editConfigKey(original, "chatgpt.cliExecutable", nil)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, present, e := configValue(result, "chatgpt.cliExecutable"); e != nil || present {
-		t.Fatalf("key not removed: %s %v", result, e)
-	}
-	for _, keep := range []string{"\"token\": \"private-secret\", // preserve", "\"url\": \"https://example/a,}?comment=/*x*/\"", "// old path"} {
-		if !bytes.Contains(result, []byte(keep)) {
-			t.Fatalf("other bytes changed: %q", keep)
 		}
 	}
 }
@@ -220,22 +207,22 @@ func TestEngineUninstallConflictKeepsDependencies(t *testing.T) {
 		t.Fatal("runtime dependency deleted")
 	}
 }
-func TestEngineRelinkRejectsEmptyReplacementWhenBackupsExist(t *testing.T) {
+func TestEngineRelinkChangesOnlyOptionalDirectory(t *testing.T) {
 	a := engineApp(t)
 	ex := engineExtension(t, a)
 	if e := a.Attach(context.Background(), ex); e != nil {
 		t.Fatal(e)
 	}
-	oldData := a.P.Data
+	oldMaintenance := a.maintenanceRoot()
 	target := filepath.Join(a.P.Home, "replacement")
 	if e := os.MkdirAll(filepath.Join(target, "installer-data"), 0700); e != nil {
 		t.Fatal(e)
 	}
-	if e := a.DataAction(context.Background(), "relink", target); e == nil {
-		t.Fatal("relink accepted empty directory and discarded existing backup index")
+	if e := a.DataAction(context.Background(), "relink", target); e != nil {
+		t.Fatal(e)
 	}
-	if a.P.Data != oldData {
-		t.Fatal("failed relink changed active data root")
+	if a.P.Data != filepath.Join(target, "installer-data") || a.maintenanceRoot() != oldMaintenance {
+		t.Fatal("relink changed required directory or failed to update optional directory")
 	}
 	if e := a.VerifyBackup(a.S.Bindings[0].BackupID); e != nil {
 		t.Fatal(e)
@@ -272,7 +259,7 @@ func TestEngineServiceFailureRollsBackPreparedFiles(t *testing.T) {
 			if a.S.Installed {
 				t.Fatal("failed install marked installed")
 			}
-			if hasPending(a.P.Data) {
+			if a.hasPending() {
 				t.Fatal("successful rollback left active transaction")
 			}
 			if engineRead(t, ex.Entry) != "original-v1" {
@@ -287,63 +274,6 @@ func TestEngineServiceFailureRollsBackPreparedFiles(t *testing.T) {
 	}
 }
 
-func TestEngineMigrationUnknownServiceRejectedBeforeStoppingKnownService(t *testing.T) {
-	a := engineApp(t)
-	ex := engineExtension(t, a)
-	cli := filepath.Join(a.P.Home, "codex")
-	engineFile(t, cli, "standalone")
-	t.Setenv("PATH", filepath.Join(a.P.Home, "empty-bin"))
-	t.Setenv("NVM_DIR", filepath.Join(a.P.Home, ".nvm"))
-	timer := filepath.Join(a.P.Home, ".config/systemd/user/codex-extension-hook.timer")
-	unknown := filepath.Join(a.P.Home, ".config/systemd/user/codex-extension-hook.service")
-	engineFile(t, timer, "# vscode-codex-background-deploy extension-hook timer v2\noriginal timer")
-	engineFile(t, unknown, "unrelated external service")
-	mutations := []string{}
-	a.RunCommand = func(_ context.Context, name string, args, env []string) ([]byte, error) {
-		if name == cli {
-			if len(args) == 1 {
-				return []byte("codex-cli 1.0.0"), nil
-			}
-			return []byte("unix://"), nil
-		}
-		if name != "systemctl" {
-			return nil, errors.New("unexpected external command")
-		}
-		if len(args) > 1 {
-			switch args[1] {
-			case "is-active":
-				return []byte("active\n"), nil
-			case "is-enabled":
-				return []byte("enabled\n"), nil
-			case "enable", "disable", "start", "stop", "daemon-reload":
-				mutations = append(mutations, strings.Join(args, " "))
-			}
-		}
-		return nil, nil
-	}
-	e := a.Migrate(context.Background(), InstallOptions{Backend: "systemd", CodexPath: cli, Roots: []string{ex.Root}, Yes: true, Force: true})
-	if e == nil || !strings.Contains(e.Error(), "来源未知") {
-		t.Fatalf("unknown source not rejected: %v", e)
-	}
-	if len(mutations) != 0 {
-		t.Fatalf("unknown service found after mutating known services: %v", mutations)
-	}
-	if engineRead(t, timer) != "# vscode-codex-background-deploy extension-hook timer v2\noriginal timer" {
-		t.Fatal("legacy timer content lost")
-	}
-	if engineRead(t, unknown) != "unrelated external service" {
-		t.Fatal("unknown service changed")
-	}
-	if hasPending(a.P.Data) {
-		t.Fatal("preflight created a pending transaction")
-	}
-	for _, p := range []string{a.P.Runtime, a.P.Data} {
-		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("failed preflight created %s: %v", p, err)
-		}
-	}
-}
-
 func TestEngineInterruptedAdjacentReplacementCleanup(t *testing.T) {
 	a := engineApp(t)
 	if e := a.EnsureData(); e != nil {
@@ -355,7 +285,7 @@ func TestEngineInterruptedAdjacentReplacementCleanup(t *testing.T) {
 	tmp := filepath.Join(filepath.Dir(target), ".codex-bg-replace-"+id)
 	engineFile(t, tmp, "partial")
 	b, _ := json.Marshal(replacementRecord{Target: target, Temporary: tmp})
-	path := filepath.Join(a.P.Data, "transactions", "replacements", id+".json")
+	path := filepath.Join(a.maintenanceRoot(), "transactions", "replacements", id+".json")
 	if e := AtomicWrite(path, b, 0600); e != nil {
 		t.Fatal(e)
 	}

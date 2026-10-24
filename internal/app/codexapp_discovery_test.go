@@ -39,8 +39,6 @@ func TestCodexAppNPMDiscoveryAndReuseWithoutVersionOrNVMAlias(t *testing.T) {
 	t.Setenv("PATH", filepath.Dir(oldNode))
 	t.Setenv("NVM_DIR", filepath.Join(a.P.Home, ".nvm"))
 	discoveryFixture(t, filepath.Join(a.P.Home, ".nvm/alias/default"), "nonexistent-version")
-	legacyHook := filepath.Join(a.P.Home, "entrypoint.d/10-start-codexapp.sh")
-	discoveryFixture(t, legacyHook, "export CODEXUI_CODEX_COMMAND=\"$HOME/apps/codex-daemon-bridge/codex\"\n")
 	beforeEntry, _ := os.ReadFile(entry)
 	beforePkg, _ := os.ReadFile(pkg)
 	helpCalls := 0
@@ -77,9 +75,6 @@ func TestCodexAppNPMDiscoveryAndReuseWithoutVersionOrNVMAlias(t *testing.T) {
 	apps := inv.Candidates["codexapp"]
 	if len(apps) != 1 || !apps[0].Compatible || apps[0].Version != "0.1.90" || apps[0].Path != entry {
 		t.Fatalf("CodexApp not discovered: %+v", apps)
-	}
-	if strings.Count(strings.Join(inv.Legacy, "\n"), "CodexApp dependency: "+legacyHook) != 1 {
-		t.Fatalf("legacy CodexApp dependency absent or duplicated: %v", inv.Legacy)
 	}
 	if _, err = os.Stat(a.P.Runtime); !os.IsNotExist(err) {
 		t.Fatal("discovery created runtime data")

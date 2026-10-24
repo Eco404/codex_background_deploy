@@ -70,7 +70,7 @@ func (s *RuntimeStatus) Summary(state string) string {
 	if s.Desired == "stopped" {
 		intent = "停止"
 	}
-	mode := map[string]string{"normal": "正常", "installing": "安装", "migrating": "迁移", "updating": "升级", "rolling_back": "回退", "recovering": "恢复", "uninstalling": "卸载"}[s.Mode]
+	mode := map[string]string{"normal": "正常", "installing": "安装", "updating": "升级", "rolling_back": "回退", "recovering": "恢复", "uninstalling": "卸载"}[s.Mode]
 	if mode == "" {
 		mode = s.Mode
 	}

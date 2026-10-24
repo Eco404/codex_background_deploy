@@ -114,6 +114,9 @@ func TestDownloadUsesHTTPAndContainsTemporaryFiles(t *testing.T) {
 }
 func TestDownloadFailurePreservesPreviousCacheAndRemovesTemporary(t *testing.T) {
 	a := componentTestApp(t)
+	if err := a.ensureArtifacts(); err != nil {
+		t.Fatal(err)
+	}
 	a.Network.ProxyMode = "none"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "100")
@@ -200,7 +203,8 @@ func TestMirroredNativeCodexUsesPinnedPackageWithoutNode(t *testing.T) {
 				}
 				if filepath.Base(name) == "codex" && len(args) == 1 && args[0] == "--version" {
 					verified = true
-					if !strings.HasPrefix(testEnv(env, "HOME"), filepath.Join(a.P.Data, "tmp")) {
+					privateHome := testEnv(env, "HOME")
+					if !Within(filepath.Join(a.P.Data, "tmp"), privateHome) && !Within(filepath.Join(a.maintenanceRoot(), "tmp"), privateHome) {
 						t.Fatal("validation used real HOME")
 					}
 					return []byte("codex-cli 0.153.4"), nil

@@ -100,6 +100,9 @@ func (m *uiModel) progressView() string {
 	}
 	lines := strings.Split(ansi.Hardwrap(strings.TrimSpace(tail), max(1, w-2), true), "\n")
 	footer := "Ctrl+C 请求取消并等待清理 · 输出记录于 installer-data/logs/installer.log"
+	if m.app != nil && !m.app.artifactsAvailable() {
+		footer = "Ctrl+C 请求取消并等待清理 · 日志目录不可用，当前输出仅显示在界面"
+	}
 	if m.cancelling {
 		footer = "正在取消，等待子进程退出和事务恢复…"
 	}

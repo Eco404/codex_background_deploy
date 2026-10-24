@@ -27,55 +27,43 @@ func uiDrain(t *testing.T, m *uiModel, cmd tea.Cmd) {
 }
 
 func TestUIDeploymentRoutesByDetectedState(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("legacy=%v", legacy), func(t *testing.T) {
-			installed, migrated := 0, 0
-			m := &uiModel{networkReady: true, ctx: context.Background(), app: &App{}, actions: UIActions{
-				Install: func(context.Context, InstallOptions) error { installed++; return nil },
-				Migrate: func(context.Context, InstallOptions) error { migrated++; return nil },
-			}}
-			m.inventory = Inventory{Systemd: true, Extensions: []Extension{{Root: "/extensions"}}, Candidates: map[string][]Candidate{"codex": {{Path: "/existing/codex", Compatible: true}}}}
-			if legacy {
-				m.inventory.Legacy = []string{"/legacy/service"}
-			}
-			m.home()
-			if len(m.items) != 4 {
-				t.Fatalf("home not grouped: %d", len(m.items))
-			}
-			uiChooseTest(t, m, "部署管理")
-			label := "安装后台"
-			if legacy {
-				label = "迁移现有部署"
-			}
-			if len(m.items) != 3 {
-				t.Fatal("uninstalled state exposes duplicate or unavailable operations")
-			}
-			uiChooseTest(t, m, label)
-			if m.migrate != legacy || !strings.HasPrefix(m.title, m.deploymentKind()) {
-				t.Fatal("deployment route not labelled correctly")
-			}
-			uiChooseTest(t, m, "[ ] /extensions")
-			uiChooseTest(t, m, "下一步")
-			uiChooseTest(t, m, "复用")
-			uiChooseTest(t, m, "systemd")
-			uiChooseTest(t, m, "预览并确认")
-			if legacy && (!strings.Contains(m.detail, "旧服务") || !strings.Contains(m.detail, "/legacy/service")) {
-				t.Fatal("migration preview omitted legacy effects")
-			}
-			uiKey(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-			if installed+migrated != 0 {
-				t.Fatal("Enter confirmed deployment")
-			}
-			uiKey(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-			if legacy && (migrated != 1 || installed != 0) || !legacy && (installed != 1 || migrated != 0) {
-				t.Fatalf("wrong operation: installed=%d migrated=%d", installed, migrated)
-			}
-		})
-	}
+	t.Run("not installed", func(t *testing.T) {
+		installed := 0
+		m := &uiModel{networkReady: true, ctx: context.Background(), app: &App{}, actions: UIActions{
+			Install: func(context.Context, InstallOptions) error { installed++; return nil },
+		}}
+		m.inventory = Inventory{Systemd: true, Extensions: []Extension{{Root: "/extensions"}}, Candidates: map[string][]Candidate{"codex": {{Path: "/existing/codex", Compatible: true}}}}
+		m.home()
+		if len(m.items) != 4 {
+			t.Fatalf("home not grouped: %d", len(m.items))
+		}
+		uiChooseTest(t, m, "部署管理")
+		label := "安装后台"
+		if len(m.items) != 3 {
+			t.Fatal("uninstalled state exposes duplicate or unavailable operations")
+		}
+		uiChooseTest(t, m, label)
+		if !strings.HasPrefix(m.title, "安装") {
+			t.Fatal("deployment route not labelled correctly")
+		}
+		uiChooseTest(t, m, "[ ] /extensions")
+		uiChooseTest(t, m, "下一步")
+		uiChooseTest(t, m, "复用")
+		uiChooseTest(t, m, "systemd")
+		uiChooseTest(t, m, "预览并确认")
+		uiKey(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		if installed != 0 {
+			t.Fatal("Enter confirmed deployment")
+		}
+		uiKey(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+		if installed != 1 {
+			t.Fatalf("wrong operation: installed=%d", installed)
+		}
+	})
 	m := &uiModel{networkReady: true, app: &App{}}
+	m.app.S.MaintenanceVersion = 2
 	m.app.S.Installed = true
 	m.app.P.Data = t.TempDir()
-	m.inventory.Legacy = []string{"remaining legacy files"}
 	m.deploymentMenu()
 	for _, item := range m.items {
 		if strings.Contains(item.label, "安装") || strings.Contains(item.label, "迁移") || strings.Contains(item.label, "重新配置") {
@@ -88,6 +76,7 @@ func TestUIDeploymentRoutesByDetectedState(t *testing.T) {
 func TestUIBackAndReadResultsStayInSection(t *testing.T) {
 	for _, returnKey := range []tea.KeyMsg{{Type: tea.KeyEsc}, {Type: tea.KeyEnter}} {
 		m := &uiModel{networkReady: true, ctx: context.Background(), app: &App{}, actions: UIActions{Status: func(context.Context) string { return "stopped" }}}
+		m.app.S.MaintenanceVersion = 2
 		m.app.S.Installed = true
 		m.home()
 		uiChooseTest(t, m, "运行与维护")
@@ -113,7 +102,7 @@ func TestUIBackAndReadResultsStayInSection(t *testing.T) {
 
 func TestUIWizardBackPreservesSelectionAndDropsUnfinishedComponent(t *testing.T) {
 	m := &uiModel{networkReady: true, app: &App{}, inventory: Inventory{Systemd: true, Extensions: []Extension{{Root: "/extensions"}}, Candidates: map[string][]Candidate{"codex": {{Path: "/codex", Compatible: true}}}}}
-	m.installWizard(false)
+	m.installWizard()
 	uiChooseTest(t, m, "[ ] /extensions")
 	uiChooseTest(t, m, "下一步")
 	uiKey(t, m, tea.KeyMsg{Type: tea.KeyEsc})
@@ -142,6 +131,7 @@ func TestUIWizardBackPreservesSelectionAndDropsUnfinishedComponent(t *testing.T)
 func TestUICancelResetsStrongConfirmation(t *testing.T) {
 	called := false
 	m := &uiModel{networkReady: true, app: &App{}, actions: UIActions{Service: func(context.Context, string, bool) error { called = true; return nil }}}
+	m.app.S.MaintenanceVersion = 2
 	m.app.S.Installed = true
 	m.serviceMenu()
 	uiChooseTest(t, m, "停止")
@@ -160,7 +150,7 @@ func TestUICancelResetsStrongConfirmation(t *testing.T) {
 
 func TestUICancellingBrandingInputDoesNotEnableAddon(t *testing.T) {
 	m := &uiModel{networkReady: true, app: &App{}, inventory: Inventory{Container: true, MediaDir: t.TempDir()}}
-	m.installWizard(false)
+	m.installWizard()
 	m.installComponents()
 	uiChooseTest(t, m, "[ ] branding")
 	if m.screen != "input" {
@@ -176,6 +166,7 @@ func TestUICancellingBrandingInputDoesNotEnableAddon(t *testing.T) {
 func TestUIMutationRefreshesStateBeforeReturning(t *testing.T) {
 	for _, returnKey := range []tea.KeyMsg{{Type: tea.KeyEsc}, {Type: tea.KeyEnter}} {
 		m := &uiModel{networkReady: true, ctx: context.Background(), app: &App{}}
+		m.app.S.MaintenanceVersion = 2
 		m.app.S.Installed = true
 		m.app.P.Data = t.TempDir()
 		refreshed := false
@@ -246,6 +237,7 @@ func TestUIBackupLoadFailureCanReturnToFiles(t *testing.T) {
 func TestUICancelledComponentDraftDoesNotLeakIntoNextAction(t *testing.T) {
 	m := &uiModel{networkReady: true, app: &App{}}
 	m.app.P.Data = t.TempDir()
+	m.app.S.MaintenanceVersion = 2
 	m.app.S.Installed = true
 	m.components()
 	uiChooseTest(t, m, "codexapp")

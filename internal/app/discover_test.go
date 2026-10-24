@@ -33,8 +33,6 @@ func TestDiscoverReadOnlyCandidatesAndPrivacy(t *testing.T) {
 	discoveryFixture(t, wrapper, "#!/bin/bash\n# "+Marker)
 	entry := filepath.Join(home, ".vscode-server/extensions/openai.chatgpt-1.2.3/bin/linux-x64/codex")
 	discoveryFixture(t, entry, "extension binary")
-	settings := filepath.Join(home, ".vscode-server/data/Machine/settings.json")
-	discoveryFixture(t, settings, "{\"auth\":\"TOP-SECRET\", // untouched\n\"chatgpt.cliExecutable\":\"/old/wrapper\",}")
 	calls := []string{}
 	app := &App{P: Paths{Home: home, Runtime: filepath.Join(home, "new-runtime")}, RunCommand: func(ctx context.Context, name string, args, env []string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
@@ -80,37 +78,12 @@ func TestDiscoverReadOnlyCandidatesAndPrivacy(t *testing.T) {
 	if !foundWrapper {
 		t.Fatal("wrapper rejection not reported")
 	}
-	legacy := strings.Join(inv.Legacy, "\n")
-	if strings.Contains(legacy, "TOP-SECRET") {
-		t.Fatal("unrelated secret leaked")
-	}
-	if !strings.Contains(legacy, "/old/wrapper") {
-		t.Fatal("target setting not discovered")
-	}
 	if _, err := os.Stat(app.P.Runtime); !os.IsNotExist(err) {
 		t.Fatal("discovery created install record")
 	}
 	for _, call := range calls {
 		if strings.Contains(call, " start") || strings.Contains(call, " install") {
 			t.Fatalf("mutation invoked: %s", call)
-		}
-	}
-}
-func TestDiscoverySettingJSONC(t *testing.T) {
-	cases := []struct {
-		input, want string
-		ok          bool
-	}{
-		{`{"password":"secret","nested":{"chatgpt.cliExecutable":"bad"},"chatgpt.cliExecutable":"https://example/a,}?x=/*ok*/",}`, "https://example/a,}?x=/*ok*/", true},
-		{"{ // comment\n\"chatgpt.cliExecutable\":\"/path\" /* comment */ ,}", "/path", true},
-		{`{"nested":{"chatgpt.cliExecutable":"bad"}}`, "", false},
-		{`{"chatgpt.cliExecutable":null}`, "", false},
-		{`{"secret":"dont print",broken}`, "", false},
-	}
-	for _, c := range cases {
-		got, ok := discoverySetting(c.input)
-		if got != c.want || ok != c.ok {
-			t.Fatalf("got %q,%v want %q,%v", got, ok, c.want, c.ok)
 		}
 	}
 }
@@ -130,7 +103,7 @@ func TestUIRequiresExplicitRootsAndConfirmation(t *testing.T) {
 	called := 0
 	m := &uiModel{ctx: context.Background(), app: &App{}, selected: map[string]bool{}, actions: UIActions{Install: func(context.Context, InstallOptions) error { called++; return nil }}}
 	m.inventory.Extensions = []Extension{{Root: "/extensions"}}
-	m.installWizard(false)
+	m.installWizard()
 	if m.selected["/extensions"] {
 		t.Fatal("extension root auto selected")
 	}
@@ -172,7 +145,7 @@ func TestUIStrongDeleteRequiresTwoConfirmations(t *testing.T) {
 
 func TestUIOptionalComponentsStayDisabledAndCollectOptionsBeforeInstall(t *testing.T) {
 	m := &uiModel{ctx: context.Background(), app: &App{}}
-	m.installWizard(false)
+	m.installWizard()
 	if len(m.options.Components) != 0 {
 		t.Fatal("optional component enabled by default")
 	}
@@ -259,7 +232,7 @@ func TestUICodexAppDependencyDetectsNpmAndAvoidsDuplicatePlannedNode(t *testing.
 
 func TestUIShellIntegrationDefaultsOnAndCanBeDisabled(t *testing.T) {
 	m := &uiModel{ctx: context.Background(), app: &App{}}
-	m.installWizard(false)
+	m.installWizard()
 	m.options.Backend = "systemd"
 	m.installComponents()
 	for _, item := range m.items {
@@ -310,6 +283,8 @@ func TestUICoreActionsDefaultToSafeWithoutForce(t *testing.T) {
 			m.app.P.Data = t.TempDir()
 			discoveryFixture(t, filepath.Join(m.app.P.Data, "history", "abc.json"), `{"Action":"update"}`)
 			m.app.S.Installed = true
+			m.app.S.MaintenanceVersion = 2
+			m.app.S.MaintenanceVersion = 2
 			m.app.S.Codex.Source = "managed"
 			uiChooseTest(t, m, "部署管理")
 			switch action {
@@ -347,6 +322,8 @@ func TestUIRepairUsesRepairCallbackAndManagedSelectionIsExplicit(t *testing.T) {
 	called := false
 	m := &uiModel{ctx: context.Background(), app: &App{}, actions: UIActions{Repair: func(context.Context) error { called = true; return nil }}}
 	m.app.S.Installed = true
+	m.app.S.MaintenanceVersion = 2
+	m.app.S.MaintenanceVersion = 2
 	m.app.P.Data = t.TempDir()
 	m.home()
 	uiChooseTest(t, m, "运行与维护")

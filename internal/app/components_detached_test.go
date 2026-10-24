@@ -47,6 +47,9 @@ func TestComponentsDetachedCodexAppSurvivesCallerAndRestarts(t *testing.T) {
 		t.Skip("Node HTTP fixture unavailable")
 	}
 	a := componentTestApp(t)
+	if err := a.ensureArtifacts(); err != nil {
+		t.Fatal(err)
+	}
 	a.P.Socket = runtimeFixture(t, runtimeResponder("idle"))
 	if err = a.componentDirs(); err != nil {
 		t.Fatal(err)
@@ -143,5 +146,113 @@ func TestComponentsDetachedCodexAppSurvivesCallerAndRestarts(t *testing.T) {
 	}
 	if strings.Contains(string(logs), "private-test-password") || !strings.Contains(string(logs), "credential: [REDACTED]") {
 		t.Fatal("child credential output was not redacted")
+	}
+}
+
+func TestComponentRuntimeEnvironmentIsIndependentOfInstallerData(t *testing.T) {
+	a := componentTestApp(t)
+	if err := os.MkdirAll(a.P.Data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(a.P.Installer); err != nil {
+		t.Fatal(err)
+	}
+	env := a.componentRuntimeEnv(map[string]string{"CODEXUI_CODEX_COMMAND": filepath.Join(a.P.Runtime, "codex")})
+	values := make(map[string]string, len(env))
+	for _, item := range env {
+		key, value, ok := strings.Cut(item, "=")
+		if ok {
+			values[key] = value
+		}
+	}
+	tmp := filepath.Join(a.P.Runtime, "run", "tmp")
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		if values[key] != tmp {
+			t.Fatalf("%s points outside runtime: %q", key, values[key])
+		}
+	}
+	for _, key := range []string{"npm_config_cache", "PIP_CACHE_DIR", "CONDA_PKGS_DIRS"} {
+		if _, ok := values[key]; ok {
+			t.Fatalf("installer cache leaked into runtime environment: %s=%s", key, values[key])
+		}
+	}
+	if err := a.prepareComponentRuntime(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tmp); err != nil {
+		t.Fatalf("runtime temp directory was not prepared: %v", err)
+	}
+	if _, err := os.Stat(a.P.Installer); !os.IsNotExist(err) {
+		t.Fatalf("runtime recreated the removed installer: %v", err)
+	}
+}
+
+func TestDetachedCodexAppStartsAfterInstallerRemoval(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node HTTP fixture unavailable")
+	}
+	a := componentTestApp(t)
+	if err = os.MkdirAll(a.P.Installer, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.componentDirs(); err != nil {
+		t.Fatal(err)
+	}
+	a.P.Socket = runtimeFixture(t, runtimeResponder("idle"))
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := "#!/bin/sh\nexec " + shellQuote(testBinary) + " -test.run=^TestComponentsHelperProcess$ -- \"$@\"\n"
+	if err = AtomicWrite(a.P.Binary(), []byte(launcher), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_BG_COMPONENT_HELPER", "1")
+	t.Setenv("CODEX_BG_COMPONENT_TEST_SOCKET", a.P.Socket)
+	root := a.componentRoot("codexapp")
+	entry := filepath.Join(root, "node_modules", ".bin", "codexapp")
+	fixture := `const fs=require('node:fs');const path=require('node:path');const http=require('node:http');fs.writeFileSync(path.join(process.env.TMPDIR,'codexapp-fixture'),'ready');fs.writeFileSync('environment.json',JSON.stringify(process.env));http.createServer((q,r)=>r.end('ready')).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1');`
+	if err = AtomicWrite(entry, []byte(fixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = AtomicWrite(filepath.Join(root, "password"), []byte("fixture-password"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	listener.Close()
+	a.S.Components["codexapp"] = &Component{Name: "codexapp", Path: root, Ownership: "managed", Status: "installed", Options: map[string]string{"node": node, "port": port}}
+	if err = a.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.RemoveAll(a.P.Installer); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.StopComponent(context.Background(), "codexapp") })
+	if err = a.StartComponent(context.Background(), "codexapp"); err != nil {
+		t.Fatalf("CodexApp cannot start without installer directory: %v", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(a.P.Runtime, "run", "tmp", "codexapp-fixture")); err != nil || string(raw) != "ready" {
+		t.Fatalf("CodexApp runtime temporary storage unavailable: %q %v", raw, err)
+	}
+	var env map[string]string
+	raw, err := os.ReadFile(filepath.Join(root, "environment.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"npm_config_cache", "PIP_CACHE_DIR", "CONDA_PKGS_DIRS"} {
+		if env[key] != "" {
+			t.Fatalf("installer cache leaked into CodexApp: %s=%s", key, env[key])
+		}
+	}
+	if _, err = os.Stat(a.P.Installer); !os.IsNotExist(err) {
+		t.Fatalf("starting CodexApp recreated installer directory: %v", err)
 	}
 }

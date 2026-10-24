@@ -27,7 +27,7 @@ func (a *App) replaceReader(path string, src io.Reader, mode os.FileMode) error 
 	}
 	id := ID()
 	tmp := filepath.Join(filepath.Dir(path), ".codex-bg-replace-"+id)
-	record := filepath.Join(a.P.Data, "transactions", "replacements", id+".json")
+	record := filepath.Join(a.maintenanceRoot(), "transactions", "replacements", id+".json")
 	raw, _ := json.Marshal(replacementRecord{path, tmp})
 	if e := AtomicWrite(record, raw, 0600); e != nil {
 		return e
@@ -82,7 +82,7 @@ func (a *App) ReplaceFile(src, dst string, mode os.FileMode) error {
 	return a.replaceReader(dst, f, mode)
 }
 func (a *App) cleanupReplacements() error {
-	dir := filepath.Join(a.P.Data, "transactions", "replacements")
+	dir := filepath.Join(a.maintenanceRoot(), "transactions", "replacements")
 	entries, e := os.ReadDir(dir)
 	if errors.Is(e, os.ErrNotExist) {
 		return nil

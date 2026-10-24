@@ -34,11 +34,11 @@ func coreUnavailable(state string) bool {
 }
 
 func (m *uiModel) mutationBlock() string {
-	if hasPending(m.app.P.Data) {
-		return "存在未完成事务，请先在运行与维护中恢复"
+	if reason := m.app.legacyLayoutBlock(); reason != "" {
+		return reason
 	}
-	if m.app.S.Installed && !directoryExists(m.app.P.Data) {
-		return "维护目录不可用，请先重新关联维护目录"
+	if m.app.hasPending() {
+		return "存在未完成事务，请先在运行与维护中恢复"
 	}
 	return ""
 }
@@ -105,8 +105,8 @@ func (m *uiModel) cleanupBlock() string {
 	if reason := m.mutationBlock(); reason != "" {
 		return reason
 	}
-	if !directoryExists(m.app.P.Data) {
-		return "维护目录尚不存在"
+	if !m.app.artifactsAvailable() {
+		return "日志与历史目录不可用，可重新关联后使用"
 	}
 	return ""
 }
@@ -157,7 +157,10 @@ func (m *uiModel) serviceBlock(action string) string {
 	if !m.app.S.Installed {
 		return "核心后台尚未部署"
 	}
-	if hasPending(m.app.P.Data) {
+	if reason := m.app.legacyLayoutBlock(); reason != "" {
+		return reason
+	}
+	if m.app.hasPending() {
 		return "先恢复未完成事务"
 	}
 	if m.app.S.Backend == "systemd" && !m.inventory.Systemd {

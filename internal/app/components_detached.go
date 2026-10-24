@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -46,8 +47,11 @@ func (a *App) waitCodexAppReady(ctx context.Context, c *Component, port int) err
 	return errors.New("CodexApp HTTP readiness timeout; inspect installer-data/logs/codexapp.log")
 }
 func (a *App) launchCodexAppDetached(ctx context.Context, c *Component, port int) error {
+	if err := a.prepareComponentRuntime(); err != nil {
+		return err
+	}
 	cmd := exec.Command(a.P.Binary(), "--home", a.P.Home, "--runtime", a.P.Runtime, "component-run", "codexapp")
-	cmd.Env = a.componentEnv(nil)
+	cmd.Env = a.componentRuntimeEnv(nil)
 	cmd.Dir = a.codexappRuntime(c)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	// nil stdio maps to /dev/null. No parent's pipe or cancellation context escapes.
@@ -63,6 +67,9 @@ func (a *App) superviseCodexApp(parent context.Context, c *Component, node strin
 	ctx, cancel := signal.NotifyContext(parent, syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	root := a.codexappRuntime(c)
+	if err := a.prepareComponentRuntime(); err != nil {
+		return err
+	}
 	lock, err := os.OpenFile(filepath.Join(root, "supervisor.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -102,7 +109,7 @@ func (a *App) superviseCodexApp(parent context.Context, c *Component, node strin
 			return nil
 		}
 		cmd := exec.Command(node, args...)
-		cmd.Env = a.componentEnv(env)
+		cmd.Env = a.componentRuntimeEnv(env)
 		cmd.Dir = root
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		stdout := &secretLogWriter{dest: log, secret: secret}
@@ -161,4 +168,44 @@ func (a *App) superviseCodexApp(parent context.Context, c *Component, node strin
 			backoff += time.Second
 		}
 	}
+}
+
+// prepareComponentRuntime creates only directories that are part of the
+// installed runtime. Long-lived components must remain usable after the
+// optional installer-data directory is removed.
+func (a *App) prepareComponentRuntime() error {
+	return os.MkdirAll(filepath.Join(a.P.Runtime, "run", "tmp"), 0700)
+}
+
+// componentRuntimeEnv is deliberately separate from componentEnv. The latter
+// points package-manager caches at installer-data for installation operations;
+// leaking those paths into a detached service would make the service depend on
+// an optional, disposable directory.
+func (a *App) componentRuntimeEnv(extra map[string]string) []string {
+	base := os.Environ()
+	env := make(map[string]string, len(base)+len(extra))
+	for _, item := range base {
+		if k, v, ok := strings.Cut(item, "="); ok {
+			env[k] = v
+		}
+	}
+	for _, k := range []string{"npm_config_cache", "PIP_CACHE_DIR", "CONDA_PKGS_DIRS"} {
+		delete(env, k)
+	}
+	env["HOME"], env["CODEX_HOME"] = a.P.Home, a.S.CodexHome
+	tmp := filepath.Join(a.P.Runtime, "run", "tmp")
+	env["TMPDIR"], env["TMP"], env["TEMP"] = tmp, tmp, tmp
+	for k, v := range extra {
+		env[k] = v
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	result := make([]string, 0, len(keys))
+	for _, k := range keys {
+		result = append(result, k+"="+env[k])
+	}
+	return result
 }

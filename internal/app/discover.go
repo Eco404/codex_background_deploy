@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -56,14 +55,17 @@ func discoveryRoots(home string, selected []string) []string {
 	}
 	return out
 }
-func legacyEntry(text string) bool {
-	return strings.Contains(text, "codex-daemon-bridge") || strings.Contains(text, "vscode-codex-background-deploy extension hook") || strings.Contains(text, "codex-background/payload/bridge")
+
+// bridgeEntry recognizes wrappers only to prevent recursive CLI selection or
+// overwriting another installation. It does not adopt or migrate old deployments.
+func bridgeEntry(text string) bool {
+	return strings.Contains(text, "codex-daemon-bridge") || strings.Contains(text, "vscode-codex-background-deploy extension hook") || strings.Contains(text, "codex-background/payload/bridge") || strings.Contains(text, "payload/bridge/wrapper.sh")
 }
 
 // Discover only inspects files and invokes bounded version/capability commands.
 // It never sources a shell, starts a service, downloads, or creates install state.
 func (a *App) Discover(ctx context.Context) (Inventory, error) {
-	inv := Inventory{Candidates: map[string][]Candidate{}, Extensions: []Extension{}, Legacy: []string{}, Warnings: []string{}}
+	inv := Inventory{Candidates: map[string][]Candidate{}, Extensions: []Extension{}, Warnings: []string{}}
 	if err := ctx.Err(); err != nil {
 		return inv, err
 	}
@@ -160,7 +162,7 @@ func (a *App) Discover(ctx context.Context) (Inventory, error) {
 	for _, p := range []string{"/usr/bin/code-server", "/usr/local/bin/code-server", filepath.Join(home, ".local/bin/code-server")} {
 		add("code-server", p, "existing code-server")
 	}
-	for _, p := range []string{a.S.Codex.Path, filepath.Join(home, ".codex/packages/standalone/current/codex"), filepath.Join(home, ".local/bin/codex"), filepath.Join(home, "apps/codex/bin/codex"), filepath.Join(a.P.Runtime, "codex/current/codex")} {
+	for _, p := range []string{a.S.Codex.Path, filepath.Join(home, ".codex/packages/standalone/current/codex"), filepath.Join(home, ".local/bin/codex"), filepath.Join(home, "apps/codex/bin/codex")} {
 		add("codex", p, "existing installation")
 	}
 	for _, base := range []string{filepath.Join(home, ".nvm"), os.Getenv("NVM_DIR")} {
@@ -179,10 +181,8 @@ func (a *App) Discover(ctx context.Context) (Inventory, error) {
 		add("conda", filepath.Join(base, "bin/conda"), "existing Conda")
 		add("node", filepath.Join(base, "bin/node"), "Conda environment")
 	}
-	for _, p := range []string{filepath.Join(home, ".local/share/codex-background-addons/node/runtime/bin/node"), filepath.Join(home, "apps/node/bin/node")} {
-		add("node", p, "legacy/private Node")
-	}
-	for _, base := range []string{filepath.Join(home, "apps/CodexApp"), filepath.Join(home, "apps/codexapp"), filepath.Join(home, ".local/share/codex-background-addons/codexapp"), filepath.Join(home, ".local/share/CodexApp")} {
+	add("node", filepath.Join(home, "apps/node/bin/node"), "existing Node")
+	for _, base := range []string{filepath.Join(home, "apps/CodexApp"), filepath.Join(home, "apps/codexapp"), filepath.Join(home, ".local/share/CodexApp")} {
 		for _, name := range []string{"codexapp", "CodexApp", "bin/codexapp", "node_modules/.bin/codexapp"} {
 			add("codexapp", filepath.Join(base, name), "existing CodexApp")
 		}
@@ -200,12 +200,9 @@ func (a *App) Discover(ctx context.Context) (Inventory, error) {
 					continue
 				}
 				head := readPrefix(entry, 8192)
-				ext := Extension{Root: root, Directory: dir, Entry: entry, Version: strings.TrimPrefix(filepath.Base(dir), "openai.chatgpt-"), Product: filepath.Base(filepath.Dir(root)), Hooked: strings.Contains(head, Marker), Legacy: legacyEntry(head)}
+				ext := Extension{Root: root, Directory: dir, Entry: entry, Version: strings.TrimPrefix(filepath.Base(dir), "openai.chatgpt-"), Product: filepath.Base(filepath.Dir(root)), Hooked: strings.Contains(head, Marker), ForeignHook: bridgeEntry(head)}
 				inv.Extensions = append(inv.Extensions, ext)
-				if ext.Legacy {
-					inv.Legacy = append(inv.Legacy, "extension hook: "+entry)
-				}
-				if !ext.Hooked && !ext.Legacy {
+				if !ext.Hooked && !ext.ForeignHook {
 					add("codex", entry, "extension bundled CLI")
 				}
 			}
@@ -233,7 +230,7 @@ func (a *App) Discover(ctx context.Context) (Inventory, error) {
 		seen[key] = true
 		candidate := Candidate{Kind: loc.kind, Path: resolved, Source: loc.source}
 		head := readPrefix(resolved, 8192)
-		if strings.Contains(head, Marker) || legacyEntry(head) || strings.Contains(head, "payload/bridge/wrapper.sh") {
+		if strings.Contains(head, Marker) || bridgeEntry(head) {
 			candidate.Reason = "managed wrapper excluded to prevent recursion"
 			inv.Candidates[loc.kind] = append(inv.Candidates[loc.kind], candidate)
 			continue
@@ -284,113 +281,5 @@ func (a *App) Discover(ctx context.Context) (Inventory, error) {
 			inv.Warnings = append(inv.Warnings, "EXTENSIONS_GALLERY 环境变量覆盖插件源；请先在容器配置中处理该覆盖")
 		}
 	}
-	for _, p := range []string{filepath.Join(home, ".config/systemd/user/codex-app-server.service"), filepath.Join(home, ".config/systemd/user/codex-extension-hook.timer"), filepath.Join(home, "entrypoint.d/05-start-codex-daemon.sh"), filepath.Join(home, "apps/codex-daemon-bridge"), filepath.Join(home, ".local/share/codex-daemon-bridge"), filepath.Join(home, ".local/share/codex-background"), filepath.Join(home, ".codex/app-server-control/app-server-control.sock")} {
-		if _, e := os.Lstat(p); e == nil {
-			inv.Legacy = append(inv.Legacy, p)
-		}
-	}
-	legacyAppHooks := map[string]bool{}
-	for _, dir := range []string{filepath.Join(home, "entrypoint.d"), inv.EntrypointDir} {
-		if dir == "" {
-			continue
-		}
-		file := filepath.Join(dir, "10-start-codexapp.sh")
-		content := readPrefix(file, 1<<20)
-		if !legacyAppHooks[file] && strings.Contains(content, "CODEXUI_CODEX_COMMAND") && (strings.Contains(content, "codex-daemon-bridge") || strings.Contains(content, "codex-background")) {
-			inv.Legacy = append(inv.Legacy, "CodexApp dependency: "+file)
-			legacyAppHooks[file] = true
-		}
-	}
-	for _, p := range []string{filepath.Join(home, ".vscode-server/data/Machine/settings.json"), filepath.Join(home, ".vscode-server-insiders/data/Machine/settings.json"), filepath.Join(home, ".local/share/code-server/User/settings.json"), filepath.Join(home, ".config/Code/User/settings.json"), filepath.Join(home, ".config/Code - OSS/User/settings.json"), filepath.Join(home, ".config/Code - Insiders/User/settings.json"), filepath.Join(home, ".config/VSCodium/User/settings.json")} {
-		raw := readPrefix(p, 4<<20)
-		if raw == "" {
-			continue
-		}
-		if value, ok := discoverySetting(raw); ok {
-			inv.Legacy = append(inv.Legacy, fmt.Sprintf("CLI setting: %s → %s", p, value))
-		}
-	}
 	return inv, nil
-}
-
-// Decode just the top-level target; never include other settings or parse errors
-// containing source text in the inventory. Comments and quoted URLs are safe.
-func discoverySetting(text string) (string, bool) {
-	var clean strings.Builder
-	quoted, escaped := false, false
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if quoted {
-			clean.WriteByte(c)
-			if escaped {
-				escaped = false
-			} else if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				quoted = false
-			}
-			continue
-		}
-		if c == '"' {
-			quoted = true
-			clean.WriteByte(c)
-			continue
-		}
-		if c == '/' && i+1 < len(text) && text[i+1] == '/' {
-			for i < len(text) && text[i] != '\n' {
-				i++
-			}
-			clean.WriteByte('\n')
-			continue
-		}
-		if c == '/' && i+1 < len(text) && text[i+1] == '*' {
-			i += 2
-			for i+1 < len(text) && !(text[i] == '*' && text[i+1] == '/') {
-				i++
-			}
-			i++
-			continue
-		}
-		clean.WriteByte(c)
-	}
-	raw := strings.TrimPrefix(clean.String(), "\ufeff")
-	clean.Reset()
-	quoted = false
-	escaped = false
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if quoted {
-			clean.WriteByte(c)
-			if escaped {
-				escaped = false
-			} else if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				quoted = false
-			}
-			continue
-		}
-		if c == '"' {
-			quoted = true
-		}
-		if c == ',' {
-			j := i + 1
-			for j < len(raw) && strings.ContainsRune(" \r\n\t", rune(raw[j])) {
-				j++
-			}
-			if j < len(raw) && (raw[j] == '}' || raw[j] == ']') {
-				continue
-			}
-		}
-		clean.WriteByte(c)
-	}
-	var obj map[string]json.RawMessage
-	if json.Unmarshal([]byte(clean.String()), &obj) != nil {
-		return "", false
-	}
-	var value string
-	if json.Unmarshal(obj["chatgpt.cliExecutable"], &value) != nil || value == "" {
-		return "", false
-	}
-	return value, true
 }

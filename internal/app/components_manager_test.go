@@ -19,6 +19,13 @@ func componentTestApp(t *testing.T) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Component installation uses installer-data for disposable downloads and
+	// caches.  A normal installer invocation always has this directory; create
+	// it in the fixture so the tests exercise component logic rather than the
+	// optional-data relink guard.
+	if err := os.MkdirAll(a.P.Installer, 0700); err != nil {
+		t.Fatal(err)
+	}
 	a.Out = io.Discard
 	a.Err = io.Discard
 	return a
@@ -575,5 +582,24 @@ func TestComponentsPrivilegedBrandingFailureKeepsBackupsAndCleansTemporary(t *te
 	}
 	if err = a.privilegedBrandingWrite(context.Background(), c, filepath.Join(media, "not-an-icon"), nil, 0644); err == nil {
 		t.Fatal("arbitrary root target accepted")
+	}
+}
+
+func TestAptiRemovalDoesNotRecreateInstallerForOptionalHistory(t *testing.T) {
+	a := componentTestApp(t)
+	root := a.componentRoot("apti")
+	engineFile(t, filepath.Join(root, "packages.txt"), "curl\n")
+	a.S.Components["apti"] = &Component{Name: "apti", Path: root, Ownership: "managed", Status: "installed"}
+	if err := os.RemoveAll(a.P.Installer); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ComponentAction(context.Background(), "uninstall", "apti", ComponentOptions{Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(a.P.Installer); !os.IsNotExist(err) {
+		t.Fatalf("uninstall recreated deleted installer: %v", err)
+	}
+	if a.S.Components["apti"] != nil {
+		t.Fatal("apti was not removed")
 	}
 }

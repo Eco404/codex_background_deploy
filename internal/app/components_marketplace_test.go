@@ -85,7 +85,7 @@ func TestMarketplaceLifecyclePreservesOtherProductFieldsAndCentralizesBackups(t 
 		t.Fatalf("product permissions changed: %v %v", info, err)
 	}
 	backup, err := a.ReadBackup(c.Backups[0])
-	if err != nil || backup.Ref != "marketplace" || backup.Kind != "marketplace" || backup.Original != inv.CodeServerProduct || !Within(filepath.Join(a.P.Data, "backups"), backup.DataPath) {
+	if err != nil || backup.Ref != "marketplace" || backup.Kind != "marketplace" || backup.Original != inv.CodeServerProduct || !Within(filepath.Join(a.maintenanceRoot(), "backups"), backup.DataPath) {
 		t.Fatalf("backup is not centrally registered: %+v %v", backup, err)
 	}
 	if engineRead(t, backup.DataPath) != original || a.VerifyBackup(backup.ID) != nil {
@@ -237,7 +237,7 @@ func TestMarketplaceScopeIsEnforcedAndOptionalByDefault(t *testing.T) {
 		t.Fatalf("unsupported plan created maintenance artifacts: %v", err)
 	}
 	m := &uiModel{app: a, inventory: inv, selected: map[string]bool{}}
-	m.installWizard(false)
+	m.installWizard()
 	m.options.Backend = "container"
 	m.installComponents()
 	item := uiFind(t, m, "[ ] 微软官方插件源 (marketplace)")

@@ -106,12 +106,7 @@ func (a *App) componentDirs() error {
 	if err := a.EnsureData(); err != nil {
 		return err
 	}
-	for _, d := range []string{filepath.Join(a.P.Data, "tmp"), filepath.Join(a.P.Data, "cache"), filepath.Join(a.P.Data, "logs"), filepath.Join(a.P.Runtime, "components")} {
-		if err := os.MkdirAll(d, 0700); err != nil {
-			return err
-		}
-	}
-	return nil
+	return os.MkdirAll(filepath.Join(a.P.Runtime, "components"), 0700)
 }
 func (a *App) componentFile(c *Component, path string, b []byte, mode os.FileMode) error {
 	if err := a.ReplaceBytes(path, b, mode); err != nil {
@@ -236,6 +231,9 @@ func (a *App) ComponentAction(ctx context.Context, action, name string, opt Comp
 		}
 	}
 	if err := a.componentDirs(); err != nil {
+		return err
+	}
+	if err := a.ensureArtifacts(); err != nil {
 		return err
 	}
 	root := a.componentRoot(name)
@@ -418,7 +416,7 @@ func (a *App) verifyManagedCodexSelection(ctx context.Context, c *Component) err
 	if err := a.EnsureData(); err != nil {
 		return err
 	}
-	validationHome, err := os.MkdirTemp(filepath.Join(a.P.Data, "tmp"), "codex-selection-check-")
+	validationHome, err := os.MkdirTemp(filepath.Join(a.maintenanceRoot(), "tmp"), "codex-selection-check-")
 	if err != nil {
 		return err
 	}
@@ -558,8 +556,10 @@ func (a *App) removeComponent(ctx context.Context, name string) error {
 	if name == "apti" {
 		p := filepath.Join(c.Path, "packages.txt")
 		if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
-			if err = AtomicWrite(filepath.Join(a.P.Data, "backups", "apti-packages-retained.txt"), b, 0600); err != nil {
-				return err
+			if a.artifactsAvailable() {
+				if err = AtomicWrite(filepath.Join(a.P.Data, "backups", "apti-packages-retained.txt"), b, 0600); err != nil {
+					a.event("apti_history_unavailable", err.Error())
+				}
 			}
 		}
 	}

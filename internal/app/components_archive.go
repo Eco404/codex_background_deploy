@@ -8,9 +8,10 @@ import (
 	"syscall"
 )
 
-// Keep only the selected release's bytes in Runtime. Old selection paths stay
-// valid through small symlinks, so transaction rollback can use their exact old
-// Candidate.Path. Data cache cleanup must preserve codex-rollback.
+// Keep selected and rollback release bytes in Runtime. Old selection paths
+// stay valid through small symlinks, so transaction rollback can use their
+// exact old Candidate.Path. Rollback releases are required runtime data: they
+// must never be moved under installer-data, which is intentionally disposable.
 func (a *App) archiveOldCodexPackages(c *Component) error {
 	root := filepath.Join(c.Path, "packages-home", "packages", "standalone")
 	current, err := filepath.EvalSymlinks(filepath.Join(root, "current"))
@@ -25,7 +26,9 @@ func (a *App) archiveOldCodexPackages(c *Component) error {
 	if err != nil {
 		return err
 	}
-	archive := filepath.Join(a.P.Data, "cache", "codex-rollback")
+	// This is inside the owned component, so uninstall also removes retained
+	// releases once no core or rollback selection needs the component anymore.
+	archive := filepath.Join(c.Path, "rollback-releases")
 	if err = os.MkdirAll(archive, 0700); err != nil {
 		return err
 	}

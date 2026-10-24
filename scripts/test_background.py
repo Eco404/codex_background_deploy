@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import select
 import signal
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -70,9 +71,18 @@ def check(name, condition):
         raise AssertionError(name)
 
 
-def command(*args, allowed=(0,), timeout=50):
+def command(*args, allowed=(0,), timeout=50, installed=False):
+    base = BASE
+    if installed:
+        base = [
+            str(RUNTIME / "codex-bg"),
+            "--home",
+            str(HOME),
+            "--runtime",
+            str(RUNTIME),
+        ]
     completed = subprocess.run(
-        [*BASE, *args],
+        [*base, *args],
         env=ENV,
         cwd=ROOT,
         capture_output=True,
@@ -82,6 +92,7 @@ def command(*args, allowed=(0,), timeout=50):
     RESULT["commands"].append(
         {
             "args": list(args),
+            "installed_binary": installed,
             "code": completed.returncode,
             "stdout": completed.stdout,
             "stderr": completed.stderr,
@@ -458,7 +469,75 @@ try:
     )
     command("rollback", update_id, "--yes")
     check("rollback runtime healthy", "initialize 正常" in command("status").stdout)
-    command("uninstall", "--yes")
+    check(
+        "auditable maintenance history retained before optional data removal",
+        (DATA / "history").is_dir() and (DATA / "backups").is_dir(),
+    )
+    required_backups = [binding["backup_id"] for binding in state()["bindings"]]
+    check("both originals remain registered before installer removal", len(required_backups) == 2)
+
+    # Delete only the dedicated installer fixture, never PROJECT or its data.
+    # All following commands use the independently installed executable and
+    # deliberately omit --installer-dir to exercise its persisted association.
+    check(
+        "installer removal is confined to the isolated fixture",
+        ROOT.parent.resolve() == TEMP.resolve()
+        and INSTALLER.resolve() == ROOT.resolve() / "i"
+        and INSTALLER.resolve() != PROJECT,
+    )
+    shutil.rmtree(INSTALLER)
+    check("entire fixture installer was removed", not INSTALLER.exists())
+    check(
+        "installed program remains healthy without its installer",
+        "initialize 正常" in command("status", installed=True).stdout,
+    )
+    for backup_id in required_backups:
+        command("backup", "verify", backup_id, installed=True)
+    check(
+        "required original copies remain verifiable after installer removal",
+        all((RUNTIME / "maintenance/backups" / item / "content").is_file()
+            for item in required_backups),
+    )
+    command("stop", "--yes", installed=True)
+    command("start", "--yes", installed=True)
+    check(
+        "installed program starts successfully without its installer",
+        "initialize 正常" in command("status", installed=True).stdout,
+    )
+    command("restart", "--yes", installed=True)
+    check(
+        "installed program restarts successfully without its installer",
+        "initialize 正常" in command("status", installed=True).stdout,
+    )
+    check("service management does not recreate installer", not INSTALLER.exists())
+
+    later_entry, later_original = create_extension("1.2.0-linux-x64")
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        if b"codex-bg managed extension entry v4" in later_entry.read_bytes():
+            break
+        time.sleep(0.1)
+    check(
+        "extension upgrade is automatically bound after installer removal",
+        b"codex-bg managed extension entry v4" in later_entry.read_bytes(),
+    )
+    bindings = state()["bindings"]
+    check("all three extension versions retain independent bindings", len(bindings) == 3)
+    for binding in bindings:
+        command("backup", "verify", binding["backup_id"], installed=True)
+    check("automatic maintenance does not recreate installer", not INSTALLER.exists())
+    fourth = connect(later_entry, "after-installer-removal")
+    saved = request(
+        fourth, "thread/read", {"threadId": thread_id, "includeTurns": True}, request_id=6
+    )
+    check(
+        "new extension bridge reads completed thread without installer",
+        "LOCAL_BACKGROUND_COMPLETED" in json.dumps(saved),
+    )
+    fourth.stdin.close()
+    fourth.wait(timeout=5)
+    check("installer removal causes no model request replay", len(RESULT["provider_requests"]) == 1)
+    command("uninstall", "--yes", installed=True)
     check(
         "first extension original restored byte-for-byte",
         first_entry.read_bytes() == first_original,
@@ -466,6 +545,10 @@ try:
     check(
         "new extension original restored byte-for-byte",
         new_entry.read_bytes() == new_original,
+    )
+    check(
+        "extension installed after installer removal restores byte-for-byte",
+        later_entry.read_bytes() == later_original,
     )
     check(
         "external Codex and CodexHome preserved",
@@ -477,10 +560,7 @@ try:
         not (RUNTIME / "run/app-server.sock").exists()
         and not (RUNTIME / "codex-bg").exists(),
     )
-    check(
-        "auditable maintenance history retained",
-        (DATA / "history").is_dir() and (DATA / "backups").is_dir(),
-    )
+    check("uninstall does not recreate deleted installer", not INSTALLER.exists())
     RESULT["remaining_before_cleanup"] = own_processes()
     check(
         "no isolated backend or child remains after uninstall",

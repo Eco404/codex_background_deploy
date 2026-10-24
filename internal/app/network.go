@@ -165,6 +165,9 @@ func (a *App) installRun(ctx context.Context, env map[string]string, name string
 	if err := a.Network.Validate(); err != nil {
 		return nil, err
 	}
+	if err := a.ensureArtifacts(); err != nil {
+		return nil, err
+	}
 	return a.componentRunOutput(ctx, a.networkEnv(env), true, name, args...)
 }
 func (a *App) networkClient() *http.Client {
@@ -218,7 +221,7 @@ func (a *App) download(ctx context.Context, raw, destination string) error {
 		_, err := a.installRun(ctx, nil, "curl", "--fail", "--location", "--retry", "2", "--connect-timeout", "15", "--max-time", "600", raw, "--output", destination)
 		return err
 	}
-	if err := a.EnsureData(); err != nil {
+	if err := a.ensureArtifacts(); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Join(a.P.Data, "tmp"), 0700); err != nil {

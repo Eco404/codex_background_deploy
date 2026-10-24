@@ -266,7 +266,7 @@ func TestRuntimeSocketRecoveryServePreservesStoppedAndExhausted(t *testing.T) {
 // supervisor death, inherited child death and automatic budget-preserving boot.
 func TestRuntimeSocketRecoveryAfterSupervisorSIGKILL(t *testing.T) {
 	a, _, _ := restartFixture(t, "exit 0", true)
-	t.Setenv("CODEX_BG_MIGRATION_INTEGRATION_HELPER", "1")
+	t.Setenv("CODEX_BG_RUNTIME_INTEGRATION_HELPER", "1")
 	a.P.Socket = filepath.Join(a.P.Runtime, "run", "app-server.sock")
 	a.S.Backend, a.S.Installed = "container", true
 	a.S.Schema, a.S.Installer, a.S.CodexHome = 1, a.P.Home, filepath.Join(a.P.Home, ".codex")
@@ -379,7 +379,7 @@ func TestRuntimeSocketOwnershipPersistsBeforeProtocolReady(t *testing.T) {
 	a.S.Schema, a.S.Installer, a.S.CodexHome = 1, a.P.Home, filepath.Join(a.P.Home, ".codex")
 	a.P.Data, a.Out, a.Err = filepath.Join(a.P.Home, "installer-data"), io.Discard, io.Discard
 	a.S.Codex.Path = cli
-	t.Setenv("CODEX_BG_MIGRATION_INTEGRATION_HELPER", "1")
+	t.Setenv("CODEX_BG_RUNTIME_INTEGRATION_HELPER", "1")
 	t.Setenv("CODEX_BG_SOCKET_HELPER", "1")
 	t.Setenv("CODEX_BG_SOCKET_PATH", a.P.Socket)
 	t.Setenv("CODEX_BG_SOCKET_GATE", "")

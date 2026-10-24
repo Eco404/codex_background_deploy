@@ -43,7 +43,7 @@ func TestUIMarketplaceConfirmationHasNoDownloadOrComponentInputs(t *testing.T) {
 	if called || m.screen != "confirm" || m.pending == nil || m.networkReady {
 		t.Fatalf("marketplace should directly preview a local operation before confirmation: screen=%s called=%v network=%v", m.screen, called, m.networkReady)
 	}
-	if !strings.Contains(m.detail, "重启 code-server") || !strings.Contains(m.detail, "备份") {
+	if !strings.Contains(m.detail, "重启 code-server") || !strings.Contains(m.detail, "恢复所需的原配置") {
 		t.Fatal("marketplace preview omitted restart or recovery information")
 	}
 	uiKey(t, m, tea.KeyMsg{Type: tea.KeyEnter})
@@ -78,6 +78,7 @@ func TestUIServiceActionsFollowDetectedState(t *testing.T) {
 	for _, state := range []string{"running", "starting", "retrying", "stopped", "stopping", "stop_failed", "exhausted", "failed", "maintenance", "unknown"} {
 		t.Run(state, func(t *testing.T) {
 			m := &uiModel{app: &App{}, inventory: Inventory{ServiceState: state}}
+			m.app.S.MaintenanceVersion = 2
 			m.app.S.Installed = true
 			m.serviceMenu()
 			startBlocked := state == "running" || state == "starting" || state == "retrying" || state == "maintenance" || state == "stopping" || state == "stop_failed"
@@ -103,6 +104,7 @@ func TestUIComponentsRespectRegistrationDependenciesAndCapabilities(t *testing.T
 	if uiFind(t, m, "安装 / 复用").disabled == "" {
 		t.Fatal("CodexApp install before core enabled")
 	}
+	m.app.S.MaintenanceVersion = 2
 	m.app.S.Installed = true
 	m.app.S.Components = map[string]*Component{"node": {Status: "installed", Ownership: "managed", Path: "/node"}, "codexapp": {Status: "available", Options: map[string]string{"node": "/node/bin/node"}}}
 	m.component = "node"
@@ -136,14 +138,16 @@ func TestUIComponentsRespectRegistrationDependenciesAndCapabilities(t *testing.T
 	}
 }
 
-func TestUIPendingTransactionAndMissingDataDisableMutations(t *testing.T) {
-	m := &uiModel{app: &App{P: Paths{Data: filepath.Join(t.TempDir(), "missing")}}}
+func TestUIPendingTransactionDisablesMutationsWithoutDependingOnArchives(t *testing.T) {
+	root := t.TempDir()
+	m := &uiModel{app: &App{P: Paths{Runtime: filepath.Join(root, "runtime"), Data: filepath.Join(root, "missing")}}}
+	m.app.S.MaintenanceVersion = 2
 	m.app.S.Installed = true
 	m.deploymentMenu()
-	if uiFind(t, m, "更新核心").disabled == "" || uiFind(t, m, "回滚核心").disabled == "" {
-		t.Fatal("unavailable data enabled mutation")
+	if uiFind(t, m, "更新核心").disabled != "" || uiFind(t, m, "回滚核心").disabled == "" {
+		t.Fatal("archive loss should allow core changes but leave history-based rollback unavailable")
 	}
-	discoveryFixture(t, filepath.Join(m.app.P.Data, "transactions/active.json"), `{}`)
+	discoveryFixture(t, filepath.Join(m.app.maintenanceRoot(), "transactions/active.json"), `{}`)
 	m.maintenanceMenu()
 	if uiFind(t, m, "修复 Codex 插件后台连接").disabled == "" || uiFind(t, m, "恢复未完成事务").disabled != "" {
 		t.Fatal("pending transaction not reflected")
@@ -172,7 +176,7 @@ func TestUIBackupAvailabilityReflectsRecoveryState(t *testing.T) {
 func TestUINetworkChoicePrecedesInstallAndCanBeEdited(t *testing.T) {
 	called := false
 	m := &uiModel{ctx: context.Background(), app: &App{}, actions: UIActions{Install: func(context.Context, InstallOptions) error { called = true; return nil }}}
-	m.installWizard(false)
+	m.installWizard()
 	m.installComponents()
 	uiChooseTest(t, m, "预览并确认")
 	if !strings.Contains(m.title, "镜像源") || m.pending != nil {

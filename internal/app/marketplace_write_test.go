@@ -40,8 +40,8 @@ func marketplaceTestRecord(t *testing.T, a *App, c *Component, target string) (s
 	}
 	st := info.Sys().(*syscall.Stat_t)
 	id := ID()
-	r := marketplaceReplacement{Target: target, Temporary: filepath.Join(filepath.Dir(target), ".codex-bg-marketplace-"+id), Source: filepath.Join(a.P.Data, "tmp", "marketplace-source-"+id), BackupID: c.Backups[0], OriginalHash: hash, NewHash: HashBytes([]byte("new")), UID: st.Uid, GID: st.Gid, Mode: 0644}
-	path := filepath.Join(a.P.Data, "transactions", "marketplace-replacements", id+".json")
+	r := marketplaceReplacement{Target: target, Temporary: filepath.Join(filepath.Dir(target), ".codex-bg-marketplace-"+id), Source: filepath.Join(a.maintenanceRoot(), "tmp", "marketplace-source-"+id), BackupID: c.Backups[0], OriginalHash: hash, NewHash: HashBytes([]byte("new")), UID: st.Uid, GID: st.Gid, Mode: 0644}
+	path := filepath.Join(a.maintenanceRoot(), "transactions", "marketplace-replacements", id+".json")
 	raw, _ := json.Marshal(r)
 	if err := AtomicWrite(path, raw, 0600); err != nil {
 		t.Fatal(err)
@@ -115,7 +115,7 @@ func marketplaceFakeSudo(t *testing.T, target string, visit func(context.Context
 
 func marketplaceAssertNoResidue(t *testing.T, a *App, target string) {
 	t.Helper()
-	for _, dir := range []string{filepath.Dir(target), filepath.Join(a.P.Data, "tmp"), filepath.Join(a.P.Data, "transactions", "marketplace-replacements")} {
+	for _, dir := range []string{filepath.Dir(target), filepath.Join(a.P.Data, "tmp"), filepath.Join(a.maintenanceRoot(), "transactions", "marketplace-replacements")} {
 		entries, err := os.ReadDir(dir)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)

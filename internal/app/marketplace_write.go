@@ -126,10 +126,10 @@ func (a *App) writeMarketplaceProduct(ctx context.Context, c *Component, target 
 	id := ID()
 	r := marketplaceReplacement{
 		Target: target, Temporary: filepath.Join(filepath.Dir(target), ".codex-bg-marketplace-"+id),
-		Source: filepath.Join(a.P.Data, "tmp", "marketplace-source-"+id), BackupID: backupID,
+		Source: filepath.Join(a.maintenanceRoot(), "tmp", "marketplace-source-"+id), BackupID: backupID,
 		OriginalHash: expectedHash, NewHash: HashBytes(data), UID: st.Uid, GID: st.Gid, Mode: uint32(mode.Perm()),
 	}
-	record := filepath.Join(a.P.Data, "transactions", "marketplace-replacements", id+".json")
+	record := filepath.Join(a.maintenanceRoot(), "transactions", "marketplace-replacements", id+".json")
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -221,7 +221,7 @@ func verifyMarketplaceReplacement(path string, r marketplaceReplacement) error {
 
 func (a *App) validateMarketplaceReplacement(record string, r marketplaceReplacement) error {
 	id := strings.TrimSuffix(filepath.Base(record), ".json")
-	if !validID(id) || record != filepath.Join(a.P.Data, "transactions", "marketplace-replacements", id+".json") || !filepath.IsAbs(r.Target) || filepath.Clean(r.Target) != r.Target || filepath.Base(r.Target) != "product.json" || strings.ContainsAny(r.Target, "\x00\r\n") || r.Temporary != filepath.Join(filepath.Dir(r.Target), ".codex-bg-marketplace-"+id) || r.Source != filepath.Join(a.P.Data, "tmp", "marketplace-source-"+id) || !marketplaceHashValid(r.OriginalHash) || !marketplaceHashValid(r.NewHash) || r.Mode > 0777 {
+	if !validID(id) || record != filepath.Join(a.maintenanceRoot(), "transactions", "marketplace-replacements", id+".json") || !filepath.IsAbs(r.Target) || filepath.Clean(r.Target) != r.Target || filepath.Base(r.Target) != "product.json" || strings.ContainsAny(r.Target, "\x00\r\n") || r.Temporary != filepath.Join(filepath.Dir(r.Target), ".codex-bg-marketplace-"+id) || r.Source != filepath.Join(a.maintenanceRoot(), "tmp", "marketplace-source-"+id) || !marketplaceHashValid(r.OriginalHash) || !marketplaceHashValid(r.NewHash) || r.Mode > 0777 {
 		return errors.New("Marketplace 替换恢复记录无效")
 	}
 	for _, path := range []string{record, r.Target, r.Source, r.Temporary} {
@@ -276,7 +276,7 @@ func (a *App) cleanupMarketplaceReplacement(record string, r marketplaceReplacem
 }
 
 func (a *App) cleanupMarketplaceReplacements() error {
-	dir := filepath.Join(a.P.Data, "transactions", "marketplace-replacements")
+	dir := filepath.Join(a.maintenanceRoot(), "transactions", "marketplace-replacements")
 	if err := checkParents(dir); err != nil {
 		return err
 	}

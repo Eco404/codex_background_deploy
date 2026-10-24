@@ -45,7 +45,7 @@ func New(home, installer, runtimeDir string) (*App, error) {
 		}
 	}
 	a := &App{P: Paths{Home: home, Installer: installer, Data: filepath.Join(installer, "installer-data"), Runtime: runtimeDir, Socket: filepath.Join(runtimeDir, "run", "app-server.sock")}, Out: os.Stdout, Err: os.Stderr}
-	a.S = State{Schema: 1, Installer: installer, CodexHome: filepath.Join(home, ".codex"), Components: map[string]*Component{}}
+	a.S = State{Schema: 1, MaintenanceVersion: 2, Installer: installer, CodexHome: filepath.Join(home, ".codex"), Components: map[string]*Component{}}
 	if err := a.Reload(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -197,25 +197,18 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return os.Rename(tmp.Name(), dst)
 }
 func (a *App) EnsureData() error {
-	// Missing registered roots must be explicitly relinked, never silently recreated.
-	if a.S.Installed {
-		if _, err := os.Stat(a.P.Data); err != nil {
-			return fmt.Errorf("维护目录不可用 %s；使用 data relink: %w", a.P.Data, err)
-		}
-	}
-	if err := checkParents(a.P.Data); err != nil {
+	if err := a.checkLayout(); err != nil {
 		return err
 	}
-	for _, n := range []string{"backups", "logs", "cache", "tmp", "transactions", "history", "reports"} {
-		if err := os.MkdirAll(filepath.Join(a.P.Data, n), 0700); err != nil {
-			return err
-		}
+	root := a.maintenanceRoot()
+	if err := checkParents(root); err != nil {
+		return err
 	}
-	marker := filepath.Join(a.P.Data, "directory-id")
+	marker := filepath.Join(root, "directory-id")
 	if a.S.DataID != "" {
 		raw, e := os.ReadFile(marker)
 		if e != nil || strings.TrimSpace(string(raw)) != a.S.DataID {
-			return errors.New("维护目录身份不符；不能重建或替换已登记的维护目录")
+			return errors.New("桥接器运行维护资料缺失或身份不符；请恢复运行数据目录，不能以空目录替代")
 		}
 	}
 	if a.S.DataID == "" {
@@ -228,6 +221,11 @@ func (a *App) EnsureData() error {
 			}
 		} else {
 			return e
+		}
+	}
+	for _, n := range []string{"backups", "tmp", "transactions"} {
+		if err := os.MkdirAll(filepath.Join(root, n), 0700); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -249,6 +247,11 @@ func (a *App) Lock() (func(), error) {
 		return nil, errors.New("另一个管理操作正在运行")
 	}
 	if err = a.Reload(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+		return nil, err
+	}
+	if err = a.checkLayout(); err != nil {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
 		return nil, err
@@ -285,13 +288,6 @@ func setEnv(env []string, key, value string) []string {
 	}
 	return append(out, key+"="+value)
 }
-func (a *App) ManagedEnv() []string {
-	env := os.Environ()
-	for k, v := range map[string]string{"HOME": a.P.Home, "CODEX_HOME": a.S.CodexHome, "TMPDIR": filepath.Join(a.P.Data, "tmp"), "TMP": filepath.Join(a.P.Data, "tmp"), "TEMP": filepath.Join(a.P.Data, "tmp"), "npm_config_cache": filepath.Join(a.P.Data, "cache", "npm"), "PIP_CACHE_DIR": filepath.Join(a.P.Data, "cache", "pip"), "CONDA_PKGS_DIRS": filepath.Join(a.P.Data, "cache", "conda")} {
-		env = setEnv(env, k, v)
-	}
-	return env
-}
 
 type discardCloser struct{ io.Writer }
 
@@ -327,7 +323,10 @@ func (l *rotatingLog) Write(b []byte) (int, error) {
 		return len(b), nil
 	}
 	defer f.Close()
-	return f.Write(b)
+	// Logs are optional. Propagating a full-disk or I/O error would close an
+	// exec output pipe and can terminate the child on its next write.
+	_, _ = f.Write(b)
+	return len(b), nil
 }
 func (l *rotatingLog) Close() error { return nil }
 func (a *App) RuntimeLog(name string) io.WriteCloser {
@@ -335,9 +334,6 @@ func (a *App) RuntimeLog(name string) io.WriteCloser {
 		return discardCloser{io.Discard}
 	}
 	root := filepath.Join(a.P.Data, "logs")
-	if _, e := os.Stat(root); e != nil {
-		return discardCloser{io.Discard}
-	}
 	return &rotatingLog{path: filepath.Join(root, name+".log"), root: root, statePath: a.P.StateFile(), name: name}
 }
 func (a *App) event(kind, message string) {

@@ -20,19 +20,8 @@ type Transaction struct {
 	Resources       []TxResource
 	NewBindings     []string
 	Stage           string
-	LegacyUnits     []LegacyUnit
-	LegacySettings  []LegacySetting
-	LegacyControl   string
-	LegacyDaemon    string
-	LegacyUpdater   *LegacyUpdaterPlan `json:",omitempty"`
-	LegacyCodexApp  *LegacyCodexAppPlan
 	PreviousControl *runtimeControl `json:",omitempty"`
 }
-type LegacyUnit struct {
-	Name            string
-	Active, Enabled bool
-}
-type LegacySetting struct{ Path, Value string }
 
 func hasPending(data string) bool {
 	_, e := os.Stat(filepath.Join(data, "transactions", "active.json"))
@@ -43,13 +32,13 @@ func (a *App) saveTx(t *Transaction) error {
 	if e != nil {
 		return e
 	}
-	return AtomicWrite(filepath.Join(a.P.Data, "transactions", "active.json"), b, 0600)
+	return AtomicWrite(filepath.Join(a.maintenanceRoot(), "transactions", "active.json"), b, 0600)
 }
 func (a *App) begin(action string) (*Transaction, error) {
 	if e := a.EnsureData(); e != nil {
 		return nil, e
 	}
-	if hasPending(a.P.Data) {
+	if a.hasPending() {
 		return nil, errors.New("存在未完成操作，先 recover")
 	}
 	raw, _ := json.Marshal(a.S)
@@ -98,9 +87,7 @@ func (a *App) commit(t *Transaction) error {
 	if e != nil {
 		return e
 	}
-	if e = AtomicWrite(filepath.Join(a.P.Data, "history", t.ID+".json"), b, 0600); e != nil {
-		return e
-	}
+	a.archiveHistory(t, b)
 	bs, e := a.Backups()
 	if e != nil {
 		return e
@@ -121,10 +108,13 @@ func (a *App) commit(t *Transaction) error {
 		return e
 	}
 	if control.Operation == t.ID {
-		requireRunning := a.S.Installed && (t.Action == "install" || t.Action == "migrate" || t.PreviousControl == nil || (t.PreviousControl.Desired == "running" && t.PreviousControl.Status != "failed" && t.PreviousControl.Status != "exhausted"))
+		requireRunning := a.S.Installed && (t.Action == "install" || t.PreviousControl == nil || (t.PreviousControl.Desired == "running" && t.PreviousControl.Status != "failed" && t.PreviousControl.Status != "exhausted"))
 		if e = a.finishRuntimeMaintenance(requireRunning); e != nil {
 			return e
 		}
 	}
-	return os.Remove(filepath.Join(a.P.Data, "transactions", "active.json"))
+	if e = os.Remove(filepath.Join(a.maintenanceRoot(), "transactions", "active.json")); e != nil {
+		return e
+	}
+	return a.archiveUnusedBackups()
 }

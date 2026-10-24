@@ -19,13 +19,10 @@ func (a *App) Status(ctx context.Context) string {
 		return e.Error()
 	}
 	status := "尚未接管"
-	if len(inv.Legacy) > 0 {
-		status = "发现旧部署"
-	}
 	if a.S.Installed {
 		status = "已安装"
 	}
-	text := fmt.Sprintf("目标 %s@%s\n部署 %s\n维护资料 %s\n", inv.User, inv.Host, status, a.P.Data)
+	text := fmt.Sprintf("目标 %s@%s\n部署 %s\n运行必需资料 %s\n日志与历史资料 %s\n", inv.User, inv.Host, status, a.maintenanceRoot(), a.P.Data)
 	for _, kind := range []string{"codex", "node", "conda", "codexapp"} {
 		cs := inv.Candidates[kind]
 		usable := "未发现兼容环境"
@@ -53,14 +50,11 @@ func (a *App) Status(ctx context.Context) string {
 			}
 		}
 	}
-	if _, e = os.Stat(a.P.Data); e != nil && a.S.Installed {
-		text += "警告: 维护目录不可用；后台可继续，备份/新接管暂停\n"
+	for _, warning := range a.maintenanceWarnings() {
+		text += "警告: " + warning + "\n"
 	}
-	if hasPending(a.P.Data) {
+	if a.hasPending() {
 		text += "警告: 有未完成事务，执行 recover\n"
-	}
-	if len(a.S.RecoveryMissing) > 0 {
-		text += fmt.Sprintf("恢复材料缺失: %d项\n", len(a.S.RecoveryMissing))
 	}
 	for _, name := range []string{"health", "extras"} {
 		if name == "health" && inv.RuntimeStatus != nil && inv.RuntimeStatus.Recorded {
@@ -71,11 +65,7 @@ func (a *App) Status(ctx context.Context) string {
 		}
 	}
 	for _, b := range a.S.Bindings {
-		label := "已配置，尚未观察到扩展连接"
-		if _, e = os.Stat(filepath.Join(a.P.Runtime, "connections", b.ID+".json")); e == nil {
-			label = "已观察到该入口连接"
-		}
-		text += b.Entry + " · " + label + "\n"
+		text += b.Entry + " · " + a.bindingStatus(b) + "\n"
 	}
 	if raw, e := os.ReadFile(filepath.Join(a.P.Runtime, "run", "reconcile.json")); e == nil {
 		text += "入口维护: " + string(raw) + "\n"
@@ -87,17 +77,6 @@ func (a *App) Status(ctx context.Context) string {
 }
 func (a *App) Diagnose(ctx context.Context) string {
 	text := a.Status(ctx)
-	if a.S.Installed {
-		if _, err := os.Lstat(filepath.Join(a.S.CodexHome, "app-server-daemon", "app-server-updater.pid")); err == nil {
-			preview, err := a.PreviewLegacyUpdaterCleanup(ctx)
-			text += "旧 updater 检查: " + preview
-			if err != nil {
-				text += err.Error() + "\n"
-			} else {
-				text += "可用 cleanup-legacy-updater --dry-run 检查清理计划。\n"
-			}
-		}
-	}
 	if c := a.S.Components["marketplace"]; c != nil {
 		if err := a.checkMarketplace(c); err != nil {
 			text += "插件源异常: " + err.Error() + "\n"
@@ -113,7 +92,18 @@ func (a *App) Diagnose(ctx context.Context) string {
 	}
 	for _, b := range a.S.Bindings {
 		if e := a.VerifyBackup(b.BackupID); e != nil {
-			text += "备份不可恢复: " + b.Entry + " · " + e.Error() + "\n"
+			text += "必要恢复原件不可用: " + b.Entry + " · " + e.Error() + "\n"
+		}
+	}
+	for name, component := range a.S.Components {
+		if component == nil {
+			text += "组件记录无效: " + name + "\n"
+			continue
+		}
+		for _, id := range component.Backups {
+			if err := a.VerifyBackup(id); err != nil {
+				text += "组件恢复材料不可用: " + name + " · " + id + " · " + err.Error() + "\n"
+			}
 		}
 	}
 	return text + "模型请求: 未执行\n"
@@ -186,7 +176,7 @@ func (a *App) PlanInstall(ctx context.Context, opt InstallOptions) (Inventory, I
 			return inv, opt, errors.New("不能把将被接管的扩展目录内CLI作为后台；请选择独立CLI")
 		}
 	}
-	fmt.Fprintf(a.Out, "后台: %s\nCodex: %s\n维护目录: %s\n", opt.Backend, opt.CodexPath, a.P.Data)
+	fmt.Fprintf(a.Out, "后台: %s\nCodex: %s\n运行必需资料: %s\n日志与历史资料: %s\n", opt.Backend, opt.CodexPath, a.maintenanceRoot(), a.P.Data)
 	if opt.NoAutoRestart {
 		fmt.Fprintln(a.Out, "崩溃后自动重启: 关闭；异常退出后等待手动启动")
 	} else {
@@ -247,11 +237,8 @@ func (a *App) validateCodex(ctx context.Context, path string) (Candidate, error)
 	return Candidate{Kind: "codex", Path: real, Version: version, Source: "reused", Compatible: true}, nil
 }
 func (a *App) Install(ctx context.Context, opt InstallOptions) (err error) {
-	if opt.MigrateCodexApp {
-		return errors.New("旧 CodexApp 交接仅支持 migrate，不可用于 install")
-	}
 	a.progress("阶段 1/5 · 检查环境与安装计划")
-	inv, opt, e := a.PlanInstall(ctx, opt)
+	_, opt, e := a.PlanInstall(ctx, opt)
 	if e != nil {
 		return e
 	}
@@ -263,9 +250,6 @@ func (a *App) Install(ctx context.Context, opt InstallOptions) (err error) {
 	}
 	if a.S.Installed {
 		return errors.New("已经安装；更新用update，重新扫描入口用repair")
-	}
-	if len(inv.Legacy) > 0 {
-		return errors.New("检测到旧部署；请使用 migrate，避免两个后台争用同一CODEX_HOME")
 	}
 	if e = a.installCore(ctx, opt); e != nil {
 		return e
@@ -295,7 +279,7 @@ func (a *App) ManagedComponent(ctx context.Context, action, name string, opt Com
 		return e
 	}
 	defer unlock()
-	if hasPending(a.P.Data) {
+	if a.hasPending() {
 		return errors.New("先recover未完成事务")
 	}
 	if name == "codexapp" {
@@ -324,7 +308,10 @@ func (a *App) ManagedComponent(ctx context.Context, action, name string, opt Com
 			}
 		}
 	}
-	return a.ComponentAction(ctx, action, name, opt)
+	if err := a.ComponentAction(ctx, action, name, opt); err != nil {
+		return err
+	}
+	return a.archiveUnusedBackups()
 }
 func (a *App) installCore(ctx context.Context, opt InstallOptions) (err error) {
 	unlock, e := a.Lock()
@@ -334,6 +321,9 @@ func (a *App) installCore(ctx context.Context, opt InstallOptions) (err error) {
 	defer unlock()
 	if a.S.Installed {
 		return errors.New("核心已被其他操作安装，请刷新状态")
+	}
+	if e = a.ensureArtifacts(); e != nil {
+		return e
 	}
 	t, e := a.begin("install")
 	if e != nil {
@@ -359,8 +349,7 @@ func (a *App) installCore(ctx context.Context, opt InstallOptions) (err error) {
 	return nil
 }
 
-// Caller owns the management lock and transaction. Migration commits only after
-// every dependent legacy service has also been handed over and verified.
+// Caller owns the management lock and transaction.
 func (a *App) installCoreLocked(ctx context.Context, opt InstallOptions, t *Transaction) error {
 	var e error
 	candidate := Candidate{}
@@ -385,9 +374,6 @@ func (a *App) installCoreLocked(ctx context.Context, opt InstallOptions, t *Tran
 		return e
 	}
 	mode := "installing"
-	if t.Action == "migrate" {
-		mode = "migrating"
-	}
 	if _, e = a.setRuntimeIntent("stopped", mode, t.ID, true); e != nil {
 		return e
 	}
@@ -486,7 +472,7 @@ func (a *App) Recover(ctx context.Context) error {
 	return a.recoverLocked(ctx)
 }
 func (a *App) recoverLocked(ctx context.Context) error {
-	raw, e := os.ReadFile(filepath.Join(a.P.Data, "transactions", "active.json"))
+	raw, e := os.ReadFile(filepath.Join(a.maintenanceRoot(), "transactions", "active.json"))
 	if errors.Is(e, os.ErrNotExist) {
 		return nil
 	}
@@ -497,9 +483,6 @@ func (a *App) recoverLocked(ctx context.Context) error {
 	if e = json.Unmarshal(raw, &t); e != nil {
 		return e
 	}
-	if t.Action == "legacy-updater-cleanup" {
-		return a.recoverLegacyUpdaterCleanup(ctx, &t)
-	}
 	current, e := a.readRuntimeControl()
 	if e != nil {
 		return e
@@ -509,9 +492,6 @@ func (a *App) recoverLocked(ctx context.Context) error {
 		if _, e = a.setRuntimeIntent("stopped", "recovering", t.ID, false); e != nil {
 			return e
 		}
-	}
-	if e = a.cleanupMigratedCodexApp(ctx, &t); e != nil {
-		return e
 	}
 	// Restore bindings created by this transaction before dependencies disappear.
 	old := map[string]bool{}
@@ -580,62 +560,6 @@ func (a *App) recoverLocked(ctx context.Context) error {
 			return e
 		}
 	}
-	for _, s := range t.LegacySettings {
-		raw, e := os.ReadFile(s.Path)
-		if e != nil {
-			return e
-		}
-		v, present, e := configValue(raw, "chatgpt.cliExecutable")
-		if e != nil {
-			return e
-		}
-		if present && v != s.Value {
-			return fmt.Errorf("旧配置恢复冲突 %s", s.Path)
-		}
-		if !present {
-			out, e := editConfigKey(raw, "chatgpt.cliExecutable", &s.Value)
-			if e != nil {
-				return e
-			}
-			info, _ := os.Stat(s.Path)
-			if e = AtomicWrite(s.Path, out, info.Mode().Perm()); e != nil {
-				return e
-			}
-		}
-	}
-	if len(t.LegacyUnits) > 0 {
-		if _, e = a.Run(ctx, "systemctl", "--user", "daemon-reload"); e != nil {
-			return e
-		}
-		for _, u := range t.LegacyUnits {
-			if u.Enabled {
-				if _, e = a.Run(ctx, "systemctl", "--user", "enable", u.Name); e != nil {
-					return e
-				}
-			}
-			if u.Active {
-				if _, e = a.Run(ctx, "systemctl", "--user", "start", u.Name); e != nil {
-					return e
-				}
-			}
-		}
-	}
-	if t.LegacyDaemon != "" {
-		if _, e = a.Run(ctx, t.LegacyDaemon, "app-server", "daemon", "start"); e != nil {
-			return e
-		}
-	}
-	if e = a.restoreLegacyUpdater(ctx, &t); e != nil {
-		return e
-	}
-	if t.LegacyControl != "" {
-		if _, e = a.Run(ctx, "/bin/bash", t.LegacyControl, "start"); e != nil {
-			return e
-		}
-	}
-	if e = a.restoreLegacyCodexApp(ctx, &t); e != nil {
-		return e
-	}
 	// Keep explicitly installed components even when core selection fails.
 	components := a.S.Components
 	a.S = t.Previous
@@ -658,9 +582,6 @@ func (a *App) recoverLocked(ctx context.Context) error {
 	if t.Action == "update" {
 		t.Action = "update-restored"
 	}
-	if t.Action == "migrate" {
-		t.Action = "migrate-restored"
-	}
 	return a.commit(&t)
 }
 func (a *App) Service(ctx context.Context, action string, force bool) error {
@@ -676,7 +597,7 @@ func (a *App) Service(ctx context.Context, action string, force bool) error {
 	if e != nil {
 		return e
 	}
-	if hasPending(a.P.Data) || control.Mode != "normal" {
+	if a.hasPending() || control.Mode != "normal" {
 		return errors.New("存在未完成维护；先 recover，不能启动或重置重试额度")
 	}
 	switch action {
@@ -840,7 +761,7 @@ func (a *App) Rollback(ctx context.Context, id string, force bool) error {
 		return e
 	}
 	defer unlock()
-	if hasPending(a.P.Data) {
+	if a.hasPending() {
 		return errors.New("先恢复未完成事务")
 	}
 	// Rollback restores old files, but preserves the user's current running
@@ -851,6 +772,18 @@ func (a *App) Rollback(ctx context.Context, id string, force bool) error {
 	}
 	if control.Mode != "normal" {
 		return errors.New("后台处于维护状态，请先 recover")
+	}
+	if t.Previous.MaintenanceVersion != a.S.MaintenanceVersion {
+		return errors.New("此更新记录使用不同的目录布局，不能回退")
+	}
+	// The archive association may have changed since this update. Rolling back
+	// program files must not point logs and historical metadata at an old path.
+	t.Previous.Installer = a.S.Installer
+	// Validate and copy every historical recovery input before changing the
+	// runtime intent. A missing installer archive must never leave the service
+	// stopped with an incomplete rollback transaction.
+	if e = a.preflightRollbackBackups(&t); e != nil {
+		return e
 	}
 	t.PreviousControl = &control
 	t.Stage = "switching"
@@ -889,7 +822,7 @@ func (a *App) Uninstall(ctx context.Context, force bool) error {
 	if e = a.checkManaged(); e != nil {
 		return e
 	}
-	if hasPending(a.P.Data) {
+	if a.hasPending() {
 		return errors.New("先recover")
 	}
 	for _, b := range a.S.Bindings {
@@ -949,13 +882,10 @@ func (a *App) Uninstall(ctx context.Context, force bool) error {
 				return e
 			}
 		}
-		if e := os.Remove(a.P.StateFile()); e != nil {
-			return e
-		}
-		_ = os.Remove(filepath.Join(a.P.Runtime, "operation.lock"))
-		_ = os.Remove(a.P.Runtime)
+		// Keep the archive association and backup index accessible after core
+		// removal. The operation lock also protects later backup management.
 	}
-	fmt.Fprintf(a.Out, "核心已卸载。维护资料保留在 %s；备份/日志可集中清理。\n", a.P.Data)
+	fmt.Fprintf(a.Out, "核心已卸载。备份索引保留在 %s；日志与历史资料在 %s（如目录仍存在）。\n", a.maintenanceRoot(), a.P.Data)
 	return nil
 }
 func (a *App) Logs() string {

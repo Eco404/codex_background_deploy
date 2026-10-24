@@ -11,6 +11,8 @@ import (
 func TestRemovedExtensionInstallerRejectsLegacyCommandsWithoutWrites(t *testing.T) {
 	for _, args := range [][]string{
 		{"extension", "install", "--yes"},
+		{"migrate", "--yes"},
+		{"cleanup-legacy-updater", "--yes"},
 		{"install", "--extension-source", "marketplace", "--yes"},
 		{"migrate", "--extension-source", "/old/plugin.vsix", "--yes"},
 		{"extension", "install", "--source", "marketplace", "--yes"},
@@ -31,13 +33,13 @@ func TestRemovedExtensionInstallerRejectsLegacyCommandsWithoutWrites(t *testing.
 	}
 }
 
-func TestMigrationDependencyFlagCannotBeSilentlyIgnored(t *testing.T) {
+func TestRemovedMigrationDependencyFlagRejected(t *testing.T) {
 	for _, command := range []string{"install", "inspect", "component"} {
 		t.Run(command, func(t *testing.T) {
 			root := t.TempDir()
 			args := []string{"--home", filepath.Join(root, "h"), "--installer-dir", filepath.Join(root, "i"), "--runtime", filepath.Join(root, "r"), command, "--migrate-codexapp", "--yes"}
 			err := run(context.Background(), args)
-			if err == nil || !strings.Contains(err.Error(), "仅用于 migrate") {
+			if err == nil || !strings.Contains(err.Error(), "未知选项") {
 				t.Fatalf("migration flag ignored: %v", err)
 			}
 			files, err := os.ReadDir(root)
@@ -54,7 +56,7 @@ func TestAutoRestartDeploymentFlagCannotBeSilentlyIgnored(t *testing.T) {
 			root := t.TempDir()
 			args := []string{"--home", filepath.Join(root, "h"), "--installer-dir", filepath.Join(root, "i"), "--runtime", filepath.Join(root, "r"), command, "--no-auto-restart"}
 			err := run(context.Background(), args)
-			if err == nil || !strings.Contains(err.Error(), "仅用于 install 或 migrate") {
+			if err == nil || !strings.Contains(err.Error(), "仅用于 install") {
 				t.Fatalf("deployment flag ignored: %v", err)
 			}
 			files, err := os.ReadDir(root)

@@ -52,7 +52,10 @@ func (a *App) privilegedBrandingWrite(ctx context.Context, c *Component, target 
 	if err = checkParents(target); err != nil {
 		return err
 	}
-	temp, err := os.CreateTemp(filepath.Join(a.P.Data, "tmp"), "branding-source-")
+	if err = a.EnsureData(); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Join(a.maintenanceRoot(), "tmp"), "branding-source-")
 	if err != nil {
 		return err
 	}

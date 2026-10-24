@@ -31,7 +31,7 @@ func (a *App) UpdateWhenIdle(ctx context.Context, version string, timeout time.D
 		if err := a.checkManaged(); err != nil {
 			return false, err
 		}
-		if hasPending(a.P.Data) {
+		if a.hasPending() {
 			return false, errors.New("存在未完成事务，取消等待更新；请先 recover")
 		}
 		control, err := a.readRuntimeControl()

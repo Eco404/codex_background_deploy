@@ -77,22 +77,22 @@ func run(ctx context.Context, args []string) error {
 			fmt.Print(a.Status(ctx))
 			return nil
 		}
-		return app.RunUI(ctx, a, app.UIActions{PreviewLegacyUpdater: a.PreviewLegacyUpdaterCleanup, CleanupLegacyUpdater: a.CleanupLegacyUpdater, UpdateWhenIdle: a.UpdateWhenIdle, Inventory: func(c context.Context) (app.Inventory, error) {
+		return app.RunUI(ctx, a, app.UIActions{UpdateWhenIdle: a.UpdateWhenIdle, Inventory: func(c context.Context) (app.Inventory, error) {
 			if err := a.Reload(); err != nil {
 				if !errors.Is(err, os.ErrNotExist) {
 					return app.Inventory{}, err
 				}
-				a.S = app.State{Schema: 1, Installer: a.P.Installer, CodexHome: filepath.Join(a.P.Home, ".codex"), Components: map[string]*app.Component{}}
+				a.S = app.State{Schema: 1, MaintenanceVersion: 2, Installer: a.P.Installer, CodexHome: filepath.Join(a.P.Home, ".codex"), Components: map[string]*app.Component{}}
 				a.P.Data = filepath.Join(a.P.Installer, "installer-data")
 			}
 			return a.Discover(c)
-		}, Status: a.Status, Install: a.Install, Migrate: a.Migrate, PreviewMigration: a.PreviewMigration, Diagnose: a.Diagnose, Repair: a.Reconcile, Recover: a.Recover, Service: a.Service, Update: a.Update, Rollback: a.Rollback, Uninstall: a.Uninstall, Component: a.ManagedComponent, Backups: a.Backups, BackupAction: a.BackupAction, DataAction: a.DataAction, Logs: a.Logs})
+		}, Status: a.Status, Install: a.Install, Diagnose: a.Diagnose, Repair: a.Reconcile, Recover: a.Recover, Service: a.Service, Update: a.Update, Rollback: a.Rollback, Uninstall: a.Uninstall, Component: a.ManagedComponent, Backups: a.Backups, BackupAction: a.BackupAction, DataAction: a.DataAction, Logs: a.Logs})
 	}
 	command := args[0]
 	args = args[1:]
 	for _, arg := range args {
-		if arg == "--no-auto-restart" && command != "install" && command != "migrate" {
-			return errors.New("--no-auto-restart 仅用于 install 或 migrate")
+		if arg == "--no-auto-restart" && command != "install" {
+			return errors.New("--no-auto-restart 仅用于 install")
 		}
 		if arg == "--wait-idle" && command != "update" {
 			return errors.New("--wait-idle 仅用于 update")
@@ -143,8 +143,6 @@ func run(ctx context.Context, args []string) error {
 			jsonOut = true
 		case "--linger":
 			opt.Linger = true
-		case "--migrate-codexapp":
-			opt.MigrateCodexApp = true
 		case "--no-auto-restart":
 			opt.NoAutoRestart = true
 		case "--no-shell":
@@ -218,9 +216,6 @@ func run(ctx context.Context, args []string) error {
 	if waitIdle > 0 && force {
 		return errors.New("--wait-idle 不能与 --force 同时使用")
 	}
-	if opt.MigrateCodexApp && command != "migrate" {
-		return errors.New("--migrate-codexapp 仅用于 migrate；新装 CodexApp 使用 --component codexapp")
-	}
 	cop.Yes = yes
 	cop.DryRun = dry
 	if err := network.Validate(); err != nil {
@@ -251,29 +246,21 @@ func run(ctx context.Context, args []string) error {
 	case "doctor":
 		fmt.Print(a.Diagnose(ctx))
 		return nil
-	case "install", "migrate":
+	case "install":
 		if !yes && !dry {
-			if command == "migrate" {
-				preview, err := a.PreviewMigration(ctx, opt)
-				fmt.Print(preview)
-				if err != nil {
-					return err
-				}
-			} else {
-				if _, _, e = a.PlanInstall(ctx, opt); e != nil {
-					return e
-				}
+			if _, _, e = a.PlanInstall(ctx, opt); e != nil {
+				return e
 			}
 			if !confirm(false, "确认上述部署计划？") {
 				return nil
 			}
 			opt.Yes = true
 		}
-		if command == "migrate" {
-			return a.Migrate(ctx, opt)
-		}
 		return a.Install(ctx, opt)
 	case "repair":
+		if dry {
+			return errors.New("repair 不支持 --dry-run；请用 doctor 只读检查")
+		}
 		if !confirm(yes, "检查并修复已选择的扩展入口？") {
 			return nil
 		}
@@ -283,16 +270,6 @@ func run(ctx context.Context, args []string) error {
 			return nil
 		}
 		return a.Recover(ctx)
-	case "cleanup-legacy-updater":
-		preview, err := a.PreviewLegacyUpdaterCleanup(ctx)
-		fmt.Print(preview)
-		if err != nil || dry {
-			return err
-		}
-		if !confirm(yes, "清理已核实的旧版更新进程及其 PID/socket；保留程序和用户数据？") {
-			return nil
-		}
-		return a.CleanupLegacyUpdater(ctx, true)
 	case "record-socket-owner":
 		if dry {
 			return errors.New("record-socket-owner 不支持 --dry-run；不会写入登记")
@@ -406,22 +383,19 @@ const help = `Codex 后台管理 4.0
 全局参数（命令前）：--home DIR --installer-dir DIR --runtime DIR
 
 inspect [--json] | status | doctor | logs
-install | migrate --extension-root DIR [--codex PATH|managed] [--backend auto|systemd|container]
+install --extension-root DIR [--codex PATH|managed] [--backend auto|systemd|container]
   [--entrypoint-dir DIR] [--component NAME] [--linger] [--no-auto-restart] [--dry-run] [--yes]
   崩溃后默认最多自动重启 5 次；--no-auto-restart 关闭部署的自动恢复
-  migrate --migrate-codexapp: 显式交接已识别的旧 CodexApp，保留程序、端口和密码
-  migrate --dry-run: 检查恢复材料、其他 IDE/服务依赖与活跃任务，不修改部署
 repair | recover | start | stop | restart [--yes] [--force]
 update [--version VERSION] [--wait-idle 30m] [--yes] [--force]
   --wait-idle: 在当前进程等待连续空闲，超时退出；不能与 --force 同用
 rollback TRANSACTION_ID [--yes] [--force]
-cleanup-legacy-updater [--dry-run] [--yes] # 清理已迁移部署的旧 updater
 record-socket-owner [--yes] # 不重启，仅校验并登记当前 socket 归属
 uninstall [--yes] [--force]
 component install|configure|repair|uninstall|status|plan NAME [--path PATH] [--version VERSION]
   [--no-shell] [--password-file FILE] [--port PORT] [--configure] [--dry-run] [--yes]
   marketplace: 仅 code-server 容器，选择微软官方插件源；不安装插件
-  install/migrate --component marketplace 可与核心一起选择
+  install --component marketplace 可与核心一起选择
 安装/组件/更新下载选项（仅本次操作，不修改全局配置）：
   --mirrors [--npm-registry URL] [--node-mirror URL] [--conda-mirror URL]
   [--proxy http(s)://HOST:PORT|socks5://HOST:PORT | --no-proxy]

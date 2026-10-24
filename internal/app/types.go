@@ -25,7 +25,7 @@ type Candidate struct {
 type Extension struct {
 	Root, Directory, Entry, Version, Product string
 	Hooked                                   bool
-	Legacy                                   bool
+	ForeignHook                              bool
 }
 type Inventory struct {
 	Host, User              string
@@ -37,7 +37,6 @@ type Inventory struct {
 	CodeServerProduct       string
 	Candidates              map[string][]Candidate
 	Extensions              []Extension
-	Legacy                  []string
 	Warnings                []string
 }
 type Binding struct {
@@ -65,21 +64,22 @@ type Component struct {
 	Options   map[string]string `json:"options,omitempty"`
 }
 type State struct {
-	Schema          int                   `json:"schema"`
-	Installed       bool                  `json:"installed"`
-	Installer       string                `json:"installer"`
-	DataID          string                `json:"data_id"`
-	CodexHome       string                `json:"codex_home"`
-	Backend         string                `json:"backend"`
-	EntrypointDir   string                `json:"entrypoint_dir,omitempty"`
-	Codex           Candidate             `json:"codex"`
-	Bindings        []Binding             `json:"bindings"`
-	Components      map[string]*Component `json:"components"`
-	Files           []ManagedFile         `json:"files"`
-	SelectedRoots   []string              `json:"selected_roots"`
-	RecoveryMissing []string              `json:"recovery_missing,omitempty"`
-	LingerOwned     bool                  `json:"linger_owned"`
-	AutoRestart     *bool                 `json:"auto_restart,omitempty"`
+	Schema             int                   `json:"schema"`
+	Installed          bool                  `json:"installed"`
+	Installer          string                `json:"installer"`
+	DataID             string                `json:"data_id"`
+	MaintenanceVersion int                   `json:"maintenance_version,omitempty"`
+	CodexHome          string                `json:"codex_home"`
+	Backend            string                `json:"backend"`
+	EntrypointDir      string                `json:"entrypoint_dir,omitempty"`
+	Codex              Candidate             `json:"codex"`
+	Bindings           []Binding             `json:"bindings"`
+	Components         map[string]*Component `json:"components"`
+	Files              []ManagedFile         `json:"files"`
+	SelectedRoots      []string              `json:"selected_roots"`
+	RecoveryMissing    []string              `json:"recovery_missing,omitempty"`
+	LingerOwned        bool                  `json:"linger_owned"`
+	AutoRestart        *bool                 `json:"auto_restart,omitempty"`
 }
 type Backup struct {
 	ID       string    `json:"id"`
@@ -95,7 +95,6 @@ type Backup struct {
 }
 type InstallOptions struct {
 	NoAutoRestart                                   bool
-	MigrateCodexApp                                 bool
 	Backend, CodexPath, CodexVersion, EntrypointDir string
 	Roots                                           []string
 	Yes, DryRun, Force, Linger                      bool
@@ -120,24 +119,20 @@ type App struct {
 
 // The UI invokes these same operations as CLI. No UI mutation logic.
 type UIActions struct {
-	PreviewLegacyUpdater func(context.Context) (string, error)
-	CleanupLegacyUpdater func(context.Context, bool) error
-	UpdateWhenIdle       func(context.Context, string, time.Duration) error
-	PreviewMigration     func(context.Context, InstallOptions) (string, error)
-	Recover              func(context.Context) error
-	Inventory            func(context.Context) (Inventory, error)
-	Status               func(context.Context) string
-	Install              func(context.Context, InstallOptions) error
-	Migrate              func(context.Context, InstallOptions) error
-	Diagnose             func(context.Context) string
-	Repair               func(context.Context) error
-	Service              func(context.Context, string, bool) error
-	Update               func(context.Context, string, bool) error
-	Rollback             func(context.Context, string, bool) error
-	Uninstall            func(context.Context, bool) error
-	Component            func(context.Context, string, string, ComponentOptions) error
-	Backups              func() ([]Backup, error)
-	BackupAction         func(context.Context, string, string, bool) error
-	DataAction           func(context.Context, string, string) error
-	Logs                 func() string
+	UpdateWhenIdle func(context.Context, string, time.Duration) error
+	Recover        func(context.Context) error
+	Inventory      func(context.Context) (Inventory, error)
+	Status         func(context.Context) string
+	Install        func(context.Context, InstallOptions) error
+	Diagnose       func(context.Context) string
+	Repair         func(context.Context) error
+	Service        func(context.Context, string, bool) error
+	Update         func(context.Context, string, bool) error
+	Rollback       func(context.Context, string, bool) error
+	Uninstall      func(context.Context, bool) error
+	Component      func(context.Context, string, string, ComponentOptions) error
+	Backups        func() ([]Backup, error)
+	BackupAction   func(context.Context, string, string, bool) error
+	DataAction     func(context.Context, string, string) error
+	Logs           func() string
 }

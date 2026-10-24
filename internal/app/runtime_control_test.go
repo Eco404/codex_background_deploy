@@ -123,6 +123,9 @@ func TestRuntimeControlUpdateRollbackPreservesStoppedAndExhausted(t *testing.T) 
 	for _, status := range []string{"stopped", "exhausted"} {
 		t.Run(status, func(t *testing.T) {
 			a := controlApp(t, status)
+			if err := a.ensureArtifacts(); err != nil {
+				t.Fatal(err)
+			}
 			oldHook := filepath.Join(a.S.EntrypointDir, "codex-bg.sh")
 			engineFile(t, a.P.Binary(), "original-manager")
 			engineFile(t, oldHook, "old-start-hook")
@@ -168,7 +171,7 @@ func TestRuntimeControlLiveLifecycle(t *testing.T) {
 	a := controlApp(t, "exhausted")
 	a.RunCommand = nil
 	a.P.Socket = filepath.Join(a.P.Runtime, "run/app-server.sock")
-	t.Setenv("CODEX_BG_MIGRATION_INTEGRATION_HELPER", "1")
+	t.Setenv("CODEX_BG_RUNTIME_INTEGRATION_HELPER", "1")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +217,7 @@ func TestRuntimeControlLiveLifecycle(t *testing.T) {
 	if c := readRestartControl(t, a); c.Generation != initial.Generation || c.Child.PID != initial.Child.PID {
 		t.Fatal("preparation rollback interrupted live child")
 	}
-	if hasPending(a.P.Data) {
+	if a.hasPending() {
 		t.Fatalf("preparation transaction %s remains", tx.ID)
 	}
 	if err = syscall.Kill(initial.Child.PID, syscall.SIGKILL); err != nil {
@@ -330,5 +333,43 @@ func TestRuntimeControlStartRejectsForeignHealthyListener(t *testing.T) {
 	}
 	if err := a.Health(context.Background()); err != nil {
 		t.Fatal("foreign listener was disturbed")
+	}
+}
+
+func TestRuntimeControlRollbackKeepsRelinkedArchiveDirectory(t *testing.T) {
+	a := controlApp(t, "stopped")
+	if err := a.ensureArtifacts(); err != nil {
+		t.Fatal(err)
+	}
+	engineFile(t, a.P.Binary(), "original-manager")
+	a.S.Files = []ManagedFile{{Path: a.P.Binary(), Hash: HashBytes([]byte("original-manager")), Kind: "binary"}}
+	if err := a.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Update(context.Background(), "", false); err != nil {
+		t.Fatal(err)
+	}
+	history, err := os.ReadDir(filepath.Join(a.P.Data, "history"))
+	if err != nil || len(history) != 1 {
+		t.Fatalf("history: %v %v", history, err)
+	}
+	newInstaller := filepath.Join(a.P.Home, "moved-installer")
+	if err = os.Rename(a.S.Installer, newInstaller); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.DataAction(context.Background(), "relink", newInstaller); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Rollback(context.Background(), strings.TrimSuffix(history[0].Name(), ".json"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if a.S.Installer != newInstaller || a.P.Data != filepath.Join(newInstaller, "installer-data") {
+		t.Fatal("rollback restored obsolete installer location")
+	}
+	if engineRead(t, a.P.Binary()) != "original-manager" {
+		t.Fatal("rollback did not restore program")
 	}
 }

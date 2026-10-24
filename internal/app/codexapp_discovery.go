@@ -202,7 +202,7 @@ func (a *App) codexAppProbeNode(ctx context.Context, entry string) (string, erro
 		sort.Sort(sort.Reverse(sort.StringSlice(matches)))
 		candidates = append(candidates, matches...)
 	}
-	for _, base := range []string{filepath.Join(a.P.Home, "miniconda3"), filepath.Join(a.P.Home, "anaconda3"), filepath.Join(a.P.Home, "miniforge3"), filepath.Join(a.P.Home, "apps/miniconda3"), "/opt/conda", "/opt/miniconda3", filepath.Join(a.P.Home, ".local/share/codex-background-addons/node/runtime"), filepath.Join(a.P.Home, "apps/node")} {
+	for _, base := range []string{filepath.Join(a.P.Home, "miniconda3"), filepath.Join(a.P.Home, "anaconda3"), filepath.Join(a.P.Home, "miniforge3"), filepath.Join(a.P.Home, "apps/miniconda3"), "/opt/conda", "/opt/miniconda3", filepath.Join(a.P.Home, "apps/node")} {
 		candidates = append(candidates, filepath.Join(base, "bin/node"))
 	}
 	// npm global layouts often keep Node next to the prefix's bin directory;

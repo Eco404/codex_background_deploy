@@ -12,7 +12,7 @@ import (
 )
 
 func (a *App) backupMeta(id string) string {
-	return filepath.Join(a.P.Data, "backups", id, "backup.json")
+	return filepath.Join(a.maintenanceRoot(), "backups", id, "backup.json")
 }
 func validID(id string) bool {
 	if id == "" {
@@ -26,11 +26,7 @@ func validID(id string) bool {
 	return true
 }
 func (a *App) SaveBackup(b Backup) error {
-	data, e := json.MarshalIndent(b, "", "  ")
-	if e != nil {
-		return e
-	}
-	return AtomicWrite(a.backupMeta(b.ID), data, 0600)
+	return a.saveBackupAt(a.maintenanceRoot(), b)
 }
 func (a *App) ReadBackup(id string) (Backup, error) {
 	var b Backup
@@ -41,17 +37,40 @@ func (a *App) ReadBackup(id string) (Backup, error) {
 	if e != nil {
 		return b, e
 	}
-	e = json.Unmarshal(raw, &b)
-	if e != nil {
+	if e = json.Unmarshal(raw, &b); e != nil {
 		return b, e
 	}
-	if b.ID != id || !Within(filepath.Join(a.P.Data, "backups", id), b.DataPath) {
+	if b.ID != id || !a.validBackupContent(b.ID, b.DataPath) {
 		return b, errors.New("备份目录记录无效")
+	}
+	optional := b.DataPath == backupContent(a.P.Data, id) && !a.backupReferenced(b)
+	if e = checkParents(b.DataPath); e != nil {
+		if optional {
+			b.Deleted = true
+			return b, nil
+		}
+		return b, e
+	}
+	if info, err := os.Stat(b.DataPath); errors.Is(err, os.ErrNotExist) {
+		// Inspection is read-only, but must not claim that deleted archives exist.
+		b.Deleted = true
+	} else if err != nil {
+		if optional {
+			b.Deleted = true
+		} else {
+			return b, err
+		}
+	} else if !info.Mode().IsRegular() {
+		if optional {
+			b.Deleted = true
+		} else {
+			return b, errors.New("备份内容不是普通文件")
+		}
 	}
 	return b, nil
 }
 func (a *App) Backups() ([]Backup, error) {
-	entries, e := os.ReadDir(filepath.Join(a.P.Data, "backups"))
+	entries, e := os.ReadDir(filepath.Join(a.maintenanceRoot(), "backups"))
 	if errors.Is(e, os.ErrNotExist) {
 		return []Backup{}, nil
 	}
@@ -64,6 +83,11 @@ func (a *App) Backups() ([]Backup, error) {
 			continue
 		}
 		b, e := a.ReadBackup(entry.Name())
+		if errors.Is(e, os.ErrNotExist) {
+			// Content copied before a crash is not a registered backup. Its
+			// incomplete directory must not disable future entry maintenance.
+			continue
+		}
 		if e != nil {
 			return out, e
 		}
@@ -92,24 +116,32 @@ func (a *App) BackupFile(path, kind, ref string) (Backup, error) {
 		return b, e
 	}
 	for _, old := range items {
-		if !old.Deleted && old.Original == path && old.Hash == h && old.Ref == ref && old.Kind == kind {
+		if !old.Deleted && old.Original == path && old.Hash == h && old.Kind == kind &&
+			(old.Ref == ref || old.Ref == "" && !a.backupReferenced(old)) {
 			if got, e := Hash(old.DataPath); e == nil && got == h {
-				return old, nil
+				// Reusing an archive must make it safe for the new operation;
+				// historical content may live in disposable installer-data.
+				old.Ref = ref
+				return a.promoteBackup(old)
 			}
 		}
 	}
 	b = Backup{ID: ID(), Original: path, Kind: kind, Hash: h, Mode: uint32(info.Mode().Perm()), Size: info.Size(), Created: time.Now().UTC(), Ref: ref}
-	b.DataPath = filepath.Join(a.P.Data, "backups", b.ID, "content")
+	b.DataPath = filepath.Join(a.maintenanceRoot(), "backups", b.ID, "content")
 	if e = copyFile(path, b.DataPath, 0600); e != nil {
 		return b, e
 	}
 	if check, e := Hash(b.DataPath); e != nil || check != h {
 		return b, errors.New("备份校验失败")
 	}
-	if e = a.SaveBackup(b); e != nil {
+	// A newly captured original is required until the operation that created
+	// its reference has committed. Do not archive it based on the pre-attach
+	// state: Attach and component installers register the reference immediately
+	// after BackupFile returns.
+	if e = writeBackupMetadata(a.maintenanceRoot(), b); e != nil {
 		return b, e
 	}
-	return b, nil
+	return a.ReadBackup(b.ID)
 }
 func (a *App) VerifyBackup(id string) error {
 	b, e := a.ReadBackup(id)
@@ -147,22 +179,13 @@ func (a *App) RestoreBackup(id string) error {
 	return a.SaveBackup(b)
 }
 func (a *App) backupReferenced(b Backup) bool {
-	if b.Ref != "" {
+	if b.Ref != "" && !strings.HasPrefix(b.Ref, "rollback:") {
 		return true
 	}
-	for _, bind := range a.S.Bindings {
-		if bind.BackupID == b.ID {
-			return true
-		}
+	if stateReferencesBackup(a.S, b.ID) {
+		return true
 	}
-	for _, c := range a.S.Components {
-		for _, id := range c.Backups {
-			if id == b.ID {
-				return true
-			}
-		}
-	}
-	return false
+	return a.transactionReferencesBackup(b.ID)
 }
 func (a *App) DeleteBackup(id string, force bool) error {
 	b, e := a.ReadBackup(id)
@@ -170,7 +193,13 @@ func (a *App) DeleteBackup(id string, force bool) error {
 		return e
 	}
 	if b.Deleted {
-		return nil
+		if a.backupReferenced(b) {
+			a.S.RecoveryMissing = appendUnique(a.S.RecoveryMissing, id)
+			if e = a.Save(); e != nil {
+				return e
+			}
+		}
+		return a.SaveBackup(b)
 	}
 	if a.backupReferenced(b) && !force {
 		return fmt.Errorf("备份仍被 %s 引用；若确实放弃恢复，需 --force 和显式确认", b.Ref)
@@ -230,12 +259,15 @@ func (a *App) BackupAction(ctx context.Context, action, id string, force bool) e
 	if e = a.EnsureData(); e != nil {
 		return e
 	}
-	if hasPending(a.P.Data) {
+	if a.hasPending() {
 		return errors.New("存在未完成事务，先恢复再管理备份")
 	}
 	switch action {
 	case "delete":
-		return a.DeleteBackup(id, force)
+		if e = a.DeleteBackup(id, force); e != nil {
+			return e
+		}
+		return a.archiveUnusedBackups()
 	case "prune":
 		items, e := a.Backups()
 		if e != nil {
@@ -248,7 +280,7 @@ func (a *App) BackupAction(ctx context.Context, action, id string, force bool) e
 				}
 			}
 		}
-		return nil
+		return a.archiveUnusedBackups()
 	case "restore":
 		// Active extension restores must also disable automatic re-hooking for that root.
 		for _, bind := range a.S.Bindings {
@@ -263,7 +295,10 @@ func (a *App) BackupAction(ctx context.Context, action, id string, force bool) e
 		if a.backupReferenced(b) {
 			return fmt.Errorf("备份属于 %s，请先解除对应组件再恢复", b.Ref)
 		}
-		return a.RestoreBackup(id)
+		if e = a.RestoreBackup(id); e != nil {
+			return e
+		}
+		return a.archiveUnusedBackups()
 	default:
 		return fmt.Errorf("未知备份操作: %s", action)
 	}
@@ -274,9 +309,17 @@ func (a *App) DataAction(ctx context.Context, action, target string) error {
 		return nil
 	}
 	if action == "status" {
-		for _, name := range []string{"backups", "logs", "cache", "tmp", "transactions", "history", "reports"} {
+		for _, item := range []struct{ name, root string }{
+			{"运行维护资料", a.maintenanceRoot()},
+			{"backups", filepath.Join(a.P.Data, "backups")},
+			{"logs", filepath.Join(a.P.Data, "logs")},
+			{"cache", filepath.Join(a.P.Data, "cache")},
+			{"tmp", filepath.Join(a.P.Data, "tmp")},
+			{"history", filepath.Join(a.P.Data, "history")},
+			{"reports", filepath.Join(a.P.Data, "reports")},
+		} {
 			var size int64
-			_ = filepath.WalkDir(filepath.Join(a.P.Data, name), func(p string, d os.DirEntry, e error) error {
+			_ = filepath.WalkDir(item.root, func(p string, d os.DirEntry, e error) error {
 				if e == nil && !d.IsDir() {
 					if i, e := d.Info(); e == nil {
 						size += i.Size()
@@ -284,7 +327,7 @@ func (a *App) DataAction(ctx context.Context, action, target string) error {
 				}
 				return nil
 			})
-			fmt.Fprintf(a.Out, "%s\t%d bytes\t%s\n", name, size, filepath.Join(a.P.Data, name))
+			fmt.Fprintf(a.Out, "%s\t%d bytes\t%s\n", item.name, size, item.root)
 		}
 		return nil
 	}
@@ -294,111 +337,10 @@ func (a *App) DataAction(ctx context.Context, action, target string) error {
 	}
 	defer unlock()
 	if action == "relink" {
-		if hasPending(a.P.Data) {
-			return errors.New("先恢复未完成事务，再移动维护目录")
+		if a.hasPending() {
+			return errors.New("未完成事务阻止清理或重新关联资料目录")
 		}
-		root, e := filepath.Abs(target)
-		if e != nil {
-			return e
-		}
-		if root == "/" {
-			return errors.New("不能使用根目录")
-		}
-		data := filepath.Join(root, "installer-data")
-		if info, e := os.Stat(data); e != nil || !info.IsDir() {
-			return errors.New("目标必须已有 installer-data；先完整移动维护目录")
-		}
-		if a.S.DataID != "" {
-			raw, e := os.ReadFile(filepath.Join(data, "directory-id"))
-			if e != nil || strings.TrimSpace(string(raw)) != a.S.DataID {
-				return errors.New("目标不是原维护目录；重新关联未执行")
-			}
-		}
-		// Every currently referenced original must have moved with the directory.
-		required := map[string]bool{}
-		for _, b := range a.S.Bindings {
-			required[b.BackupID] = true
-		}
-		for _, c := range a.S.Components {
-			for _, id := range c.Backups {
-				required[id] = true
-			}
-		}
-		oldBackups, oldErr := a.Backups()
-		if oldErr == nil {
-			for _, b := range oldBackups {
-				required[b.ID] = true
-			}
-		}
-		for id := range required {
-			raw, er := os.ReadFile(filepath.Join(data, "backups", id, "backup.json"))
-			if er != nil {
-				return fmt.Errorf("目标缺少备份%s；重新关联未执行", id)
-			}
-			var b Backup
-			if er = json.Unmarshal(raw, &b); er != nil {
-				return er
-			}
-			if b.ID != id {
-				return errors.New("目标备份ID不符")
-			}
-			if !b.Deleted {
-				h, er := Hash(filepath.Join(data, "backups", id, "content"))
-				if er != nil || h != b.Hash {
-					return fmt.Errorf("目标备份%s损坏", id)
-				}
-			}
-		}
-		old := a.P.Data
-		a.P.Data = data
-		// Update only registered backup paths, never execute imported configuration.
-		bs, e := a.Backups()
-		if e != nil { // metadata may still reference the previous root: repair below
-			bs = nil
-			entries, er := os.ReadDir(filepath.Join(data, "backups"))
-			if er != nil {
-				return er
-			}
-			for _, x := range entries {
-				if !x.IsDir() || !validID(x.Name()) {
-					continue
-				}
-				raw, er := os.ReadFile(filepath.Join(data, "backups", x.Name(), "backup.json"))
-				if er != nil {
-					return er
-				}
-				var b Backup
-				if er = json.Unmarshal(raw, &b); er != nil {
-					return er
-				}
-				b.DataPath = filepath.Join(data, "backups", b.ID, "content")
-				if !b.Deleted {
-					h, er := Hash(b.DataPath)
-					if er != nil || h != b.Hash {
-						return errors.New("重新关联备份校验失败")
-					}
-				}
-				bs = append(bs, b)
-			}
-		}
-		for _, b := range bs {
-			b.DataPath = strings.Replace(b.DataPath, old, data, 1)
-			if e = a.SaveBackup(b); e != nil {
-				return e
-			}
-		}
-		a.S.Installer = root
-		if e = a.Save(); e != nil {
-			return e
-		}
-		fmt.Fprintln(a.Out, "维护目录已重新关联；后台下次扫描读取新路径。")
-		return nil
-	}
-	if e = a.EnsureData(); e != nil {
-		return e
-	}
-	if hasPending(a.P.Data) {
-		return errors.New("未完成事务阻止清理")
+		return a.relinkArtifacts(target)
 	}
 	if action != "clean" {
 		return errors.New("用法: data path|status|relink DIR|clean logs|cache|tmp")
@@ -406,17 +348,26 @@ func (a *App) DataAction(ctx context.Context, action, target string) error {
 	if target != "logs" && target != "cache" && target != "tmp" {
 		return errors.New("仅允许清理 logs/cache/tmp；备份使用 backup 管理")
 	}
+	if a.hasPending() {
+		return errors.New("未完成事务阻止清理")
+	}
 	dir := filepath.Join(a.P.Data, target)
 	entries, e := os.ReadDir(dir)
+	if errors.Is(e, os.ErrNotExist) {
+		return nil
+	}
 	if e != nil {
 		return e
 	}
+	if e = checkParents(dir); e != nil {
+		return e
+	}
 	for _, x := range entries {
-		if target == "cache" && x.Name() == "codex-rollback" {
-			fmt.Fprintln(a.Out, "保留仍用于版本回退的缓存: codex-rollback")
+		p := filepath.Join(dir, x.Name())
+		if target == "cache" && x.Name() == "codex-rollback" || a.runtimeUsesPath(p) {
+			fmt.Fprintln(a.Out, "保留仍用于运行或版本回退的文件:", p)
 			continue
 		}
-		p := filepath.Join(dir, x.Name())
 		if e = os.RemoveAll(p); e != nil {
 			return e
 		}

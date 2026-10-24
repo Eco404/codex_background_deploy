@@ -58,9 +58,9 @@ func (a *App) readRuntimeControl() (runtimeControl, error) {
 		if a.S.Installed && a.S.AutoRestart != nil {
 			return c, errors.New("后台控制状态缺失；保留停止状态，需恢复运行资料后再启动")
 		}
-		// Older Go deployments already restarted unconditionally. Missing state
-		// is compatible only as the initial default, never as an implicit reset.
-		return runtimeControl{Schema: 1, Generation: "legacy", Desired: "running", Mode: "normal", Status: "ready"}, nil
+		// Before installation creates control.json there is no active generation.
+		// This initial default must never reset an installed control record.
+		return runtimeControl{Schema: 1, Generation: "initial", Desired: "running", Mode: "normal", Status: "ready"}, nil
 	}
 	if err != nil {
 		return c, err
@@ -72,7 +72,7 @@ func (a *App) readRuntimeControl() (runtimeControl, error) {
 		return c, errors.New("后台控制状态无效，未自动启动")
 	}
 	switch c.Mode {
-	case "normal", "installing", "migrating", "updating", "rolling_back", "recovering", "uninstalling":
+	case "normal", "installing", "updating", "rolling_back", "recovering", "uninstalling":
 	default:
 		return c, errors.New("后台维护状态未知，未自动启动")
 	}
@@ -293,7 +293,7 @@ func (a *App) AutoStart(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if hasPending(a.P.Data) || c.Desired != "running" || c.Mode != "normal" || c.Status == "exhausted" || c.Status == "failed" {
+	if a.hasPending() || c.Desired != "running" || c.Mode != "normal" || c.Status == "exhausted" || c.Status == "failed" {
 		fmt.Fprintf(a.Out, "保留后台状态 %s（%s），未自动启动；请检查状态后明确启动或恢复。\n", c.Status, c.Mode)
 		return nil
 	}

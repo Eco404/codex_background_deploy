@@ -15,7 +15,7 @@ import (
 func restartFixture(t *testing.T, script string, enabled bool) (*App, string, runtimeRestartPolicy) {
 	t.Helper()
 	root := runtimeTestDir(t)
-	a := &App{P: Paths{Home: root, Runtime: filepath.Join(root, "runtime"), Data: filepath.Join(root, "data"), Socket: filepath.Join(root, "codex.sock")}, S: State{AutoRestart: &enabled, Codex: Candidate{Version: "fixture-1"}}}
+	a := &App{P: Paths{Home: root, Runtime: filepath.Join(root, "runtime"), Data: filepath.Join(root, "data"), Socket: filepath.Join(root, "codex.sock")}, S: State{MaintenanceVersion: 2, AutoRestart: &enabled, Codex: Candidate{Version: "fixture-1"}}}
 	for _, dir := range []string{filepath.Join(a.P.Runtime, "run"), filepath.Join(a.P.Data, "logs")} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
@@ -25,7 +25,7 @@ func restartFixture(t *testing.T, script string, enabled bool) (*App, string, ru
 	if err := os.WriteFile(cli, []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.updateRuntimeControl("legacy", func(c *runtimeControl) error { c.Generation = "fixture"; c.Launch = true; return nil }); err != nil {
+	if _, err := a.updateRuntimeControl("initial", func(c *runtimeControl) error { c.Generation = "fixture"; c.Launch = true; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	p := runtimeRestartPolicy{poll: time.Millisecond, healthInterval: 5 * time.Millisecond, stable: 50 * time.Millisecond, backoff: func(int) time.Duration { return 5 * time.Millisecond }, health: func(context.Context) error { return errors.New("not ready") }}

@@ -61,7 +61,6 @@ type uiModel struct {
 	confirmStage               int
 	destructive                bool
 	options                    InstallOptions
-	migrate                    bool
 	roots                      []string
 	selected                   map[string]bool
 	component, componentAction string
@@ -176,13 +175,8 @@ func (m *uiModel) deploymentMenu() {
 	items := []uiItem{}
 	note := "首次部署：选择扩展目录、Codex 环境和后台方式，预览后确认安装。"
 	if !m.app.S.Installed {
-		label := "安装后台"
-		if len(m.inventory.Legacy) > 0 {
-			label = "迁移现有部署"
-			note = m.migrationSummary()
-		}
-		items = append(items, m.choice(label, m.mutationBlock(), func(m *uiModel) tea.Cmd {
-			m.installWizard(len(m.inventory.Legacy) > 0)
+		items = append(items, m.choice("安装后台", m.mutationBlock(), func(m *uiModel) tea.Cmd {
+			m.installWizard()
 			return nil
 		}))
 	} else {
@@ -242,17 +236,6 @@ func (m *uiModel) deploymentMenu() {
 	m.resultTo = uiShow((*uiModel).deploymentMenu)
 	m.refreshTo = m.resultTo
 }
-func (m *uiModel) migrationSummary() string {
-	return "迁移会先检查恢复材料、关联依赖和后台是否空闲，再切换旧服务及所选 IDE 的入口与配置。依赖旧后台的 CodexApp 需单独勾选迁移。\n检测结果：\n  " + strings.Join(m.inventory.Legacy, "\n  ")
-}
-func (m *uiModel) hasLegacyCodexApp() bool {
-	for _, item := range m.inventory.Legacy {
-		if strings.HasPrefix(item, "CodexApp dependency: ") {
-			return true
-		}
-	}
-	return false
-}
 func (m *uiModel) maintenanceMenu() {
 	items := []uiItem{
 		m.choice("后台服务", func() string {
@@ -271,30 +254,7 @@ func (m *uiModel) maintenanceMenu() {
 			})
 		}),
 	}
-	if m.app.S.Installed {
-		pidFile := filepath.Join(m.app.S.CodexHome, "app-server-daemon", "app-server-updater.pid")
-		if _, err := os.Lstat(pidFile); err == nil {
-			items = append(items, m.choice("检查并清理旧 updater", m.coreBlock(), func(m *uiModel) tea.Cmd {
-				m.startBusy("正在核实旧更新进程的迁移来源与身份")
-				return func() tea.Msg {
-					if m.actions.PreviewLegacyUpdater == nil || m.actions.CleanupLegacyUpdater == nil {
-						return unavailable()
-					}
-					preview, err := m.actions.PreviewLegacyUpdater(m.ctx)
-					if err != nil {
-						return uiResult{err: fmt.Errorf("%w\n%s", err, preview)}
-					}
-					return uiResult{resume: func(m *uiModel) tea.Cmd {
-						m.maintenanceMenu()
-						return m.confirm(preview, false, func() tea.Msg {
-							return uiResult{err: m.actions.CleanupLegacyUpdater(m.ctx, true), text: "旧 updater 清理操作完成；当前 Codex 后台保持运行"}
-						})
-					}}
-				}
-			}))
-		}
-	}
-	if hasPending(m.app.P.Data) {
+	if m.app.hasPending() {
 		items = append(items, m.item("恢复未完成事务", func(m *uiModel) tea.Cmd {
 			return m.confirm("按操作记录将本工具管理的文件和服务恢复到中断前的状态", false, func() tea.Msg {
 				if m.actions.Recover == nil {
@@ -309,8 +269,8 @@ func (m *uiModel) maintenanceMenu() {
 	m.refreshTo = m.resultTo
 }
 func (m *uiModel) filesMenu() {
-	relinkReason := ""
-	if hasPending(m.app.P.Data) {
+	relinkReason := m.app.legacyLayoutBlock()
+	if m.app.hasPending() {
 		relinkReason = "先恢复未完成事务，再重新关联目录"
 	}
 	m.menu("备份与文件", uiShow((*uiModel).home),
@@ -325,8 +285,8 @@ func (m *uiModel) filesMenu() {
 			}
 		}),
 		m.choice("清理日志、缓存和临时文件", m.cleanupBlock(), uiShow((*uiModel).dataMenu)),
-		m.choice("重新关联维护目录", relinkReason, func(m *uiModel) tea.Cmd {
-			return m.ask("新安装器目录绝对路径（需已完整迁入 installer-data）", func(m *uiModel, target string) tea.Cmd {
+		m.choice("重新关联日志与历史目录", relinkReason, func(m *uiModel) tea.Cmd {
+			return m.ask("新安装器目录绝对路径（目录需已存在，可不含原 installer-data）", func(m *uiModel, target string) tea.Cmd {
 				if !filepath.IsAbs(target) {
 					m.err = fmt.Errorf("请输入安装器目录的绝对路径")
 					return nil
@@ -335,7 +295,12 @@ func (m *uiModel) filesMenu() {
 			})
 		}),
 	)
-	m.note = "维护资料路径：" + m.app.P.Data
+	m.note = "日志与历史资料：" + m.app.P.Data + "\n运行必需资料：" + m.app.maintenanceRoot()
+	if m.app.S.MaintenanceVersion >= 2 {
+		m.note += "\n安装器和 installer-data 可删除；运行必需资料应保留，历史记录和日志删除后不能找回。"
+	} else if m.app.S.Installed {
+		m.note += "\n检测到旧目录布局，请先使用旧程序卸载后重新安装；原件缺失需先补齐。"
+	}
 	m.resultTo = uiShow((*uiModel).filesMenu)
 	m.refreshTo = m.resultTo
 }
@@ -396,8 +361,7 @@ func (m *uiModel) confirm(detail string, strong bool, fn func() tea.Msg) tea.Cmd
 	m.err = nil
 	return nil
 }
-func (m *uiModel) installWizard(migrate bool) {
-	m.migrate = migrate
+func (m *uiModel) installWizard() {
 	m.resultTo = uiShow((*uiModel).deploymentMenu)
 	m.componentForInstall = false
 	m.pendingCodexApp = nil
@@ -413,12 +377,6 @@ func (m *uiModel) installWizard(migrate bool) {
 	}
 	sort.Strings(m.roots)
 	m.rootMenu()
-}
-func (m *uiModel) deploymentKind() string {
-	if m.migrate {
-		return "迁移"
-	}
-	return "安装"
 }
 func (m *uiModel) rootMenu() {
 	items := []uiItem{}
@@ -455,10 +413,7 @@ func (m *uiModel) rootMenu() {
 		m.codexMenu()
 		return nil
 	}))
-	m.menu(m.deploymentKind()+" · 明确选择扩展目录（默认全不选）", uiShow((*uiModel).deploymentMenu), items...)
-	if m.migrate {
-		m.note = m.migrationSummary()
-	}
+	m.menu("安装 · 明确选择扩展目录（默认全不选）", uiShow((*uiModel).deploymentMenu), items...)
 }
 func (m *uiModel) codexMenu() {
 	items := []uiItem{}
@@ -493,7 +448,7 @@ func (m *uiModel) codexMenu() {
 			return nil
 		})
 	}))
-	m.menu(m.deploymentKind()+" · Codex CLI 运行时（优先复用兼容候选）", uiShow((*uiModel).rootMenu), items...)
+	m.menu("安装 · Codex CLI 运行时（优先复用兼容候选）", uiShow((*uiModel).rootMenu), items...)
 }
 func (m *uiModel) backendMenu() {
 	items := []uiItem{}
@@ -525,7 +480,7 @@ func (m *uiModel) backendMenu() {
 			})
 		}))
 	}
-	m.menu(m.deploymentKind()+" · 后台管理方式", uiShow((*uiModel).codexMenu), items...)
+	m.menu("安装 · 后台管理方式", uiShow((*uiModel).codexMenu), items...)
 	if len(items) == 0 {
 		m.err = fmt.Errorf("未发现可用后台；先检查 systemd 用户管理器或容器启动契约")
 	}
@@ -559,21 +514,6 @@ func (m *uiModel) installComponents() {
 		m.installComponents()
 		return nil
 	})}
-	if m.migrate && m.hasLegacyCodexApp() {
-		mark := "[ ] "
-		if m.options.MigrateCodexApp {
-			mark = "[x] "
-		}
-		reason := ""
-		if m.options.Backend != "container" {
-			reason = "该旧 CodexApp 使用容器启动方式，请返回选择容器后台"
-		}
-		items = append(items, m.choice(mark+"迁移现有 CodexApp（保留程序、端口和密码）", reason, func(m *uiModel) tea.Cmd {
-			m.options.MigrateCodexApp = !m.options.MigrateCodexApp
-			m.installComponents()
-			return nil
-		}))
-	}
 	for _, name := range names {
 		name := name
 		mark := "[ ] "
@@ -581,9 +521,6 @@ func (m *uiModel) installComponents() {
 			mark = "[x] "
 		}
 		reason := m.componentInstallBlock(name, true)
-		if name == "codexapp" && m.migrate && m.hasLegacyCodexApp() {
-			reason = "现有 CodexApp 依赖旧后台，请使用上方的迁移选项"
-		}
 		items = append(items, m.choice(mark+componentLabel(name), reason, func(m *uiModel) tea.Cmd {
 			next := []string{}
 			found := false
@@ -620,7 +557,7 @@ func (m *uiModel) installComponents() {
 	}
 	items = append(items, m.item("预览并确认", func(m *uiModel) tea.Cmd {
 		return m.withNetwork(func(m *uiModel) tea.Cmd {
-			description := fmt.Sprintf("操作：%s\n方式：%s\nCodex：%s 版本：%s\n扩展目录：\n  %s\n可选组件：%v", m.deploymentKind(), m.options.Backend, m.options.CodexPath, m.options.CodexVersion, strings.Join(m.options.Roots, "\n  "), m.options.Components)
+			description := fmt.Sprintf("操作：安装\n方式：%s\nCodex：%s 版本：%s\n扩展目录：\n  %s\n可选组件：%v", m.options.Backend, m.options.CodexPath, m.options.CodexVersion, strings.Join(m.options.Roots, "\n  "), m.options.Components)
 			if m.options.Backend == "systemd" {
 				if m.options.Linger {
 					description += "\nlinger：启用（开机无需登录即可启动，注销后继续运行）"
@@ -634,12 +571,6 @@ func (m *uiModel) installComponents() {
 				description += "\n崩溃后自动重启：开启，最多 5 次；连续协议健康 2 分钟后恢复额度。手动停止和维护期间不自动拉起。"
 			}
 			description += "\n" + m.app.Network.Summary()
-			if m.migrate {
-				description += "\n\n" + m.migrationSummary()
-				if m.options.MigrateCodexApp {
-					description += "\n同时迁移现有 CodexApp：短暂停止并切换后台连接，核心与 CodexApp 均验证成功后提交；失败一并恢复。"
-				}
-			}
 			for _, name := range m.options.Components {
 				opt := m.options.ComponentOptions[name]
 				if name == "marketplace" {
@@ -654,32 +585,16 @@ func (m *uiModel) installComponents() {
 			opts := m.options
 			execute := func() tea.Msg {
 				fn := m.actions.Install
-				if m.migrate {
-					fn = m.actions.Migrate
-				}
 				if fn == nil {
 					return unavailable()
 				}
 				err := fn(m.ctx, opts)
-				return uiResult{err: err, text: m.deploymentKind() + "操作完成；请检查扩展连接", deploymentComplete: err == nil}
-			}
-			if m.migrate && m.actions.PreviewMigration != nil {
-				m.startBusy("正在检查旧部署、关联服务和活跃任务")
-				return func() tea.Msg {
-					preview, err := m.actions.PreviewMigration(m.ctx, opts)
-					if err != nil {
-						return uiResult{err: err, text: preview, resume: uiShow((*uiModel).installComponents)}
-					}
-					return uiResult{resume: func(m *uiModel) tea.Cmd {
-						m.installComponents()
-						return m.confirm(description+"\n\n预检查结果：\n"+preview, false, execute)
-					}}
-				}
+				return uiResult{err: err, text: "安装操作完成；请检查扩展连接", deploymentComplete: err == nil}
 			}
 			return m.confirm(description, false, execute)
 		})
 	}))
-	m.menu(m.deploymentKind()+" · 后台保护与可选组件（核心不依赖 Node）", uiShow((*uiModel).backendMenu), items...)
+	m.menu("安装 · 后台保护与可选组件（核心不依赖 Node）", uiShow((*uiModel).backendMenu), items...)
 }
 func componentLabel(name string) string {
 	if name == "marketplace" {
@@ -956,7 +871,7 @@ func (m *uiModel) finishComponentOptions() tea.Cmd {
 			detail += "\n目标：" + target
 			switch action {
 			case "install":
-				detail += "\n替换此 code-server 的整个插件库；原配置备份到维护目录，已是微软源则复用。\n需要手动重启 code-server 后生效，不安装任何插件。卸载时恢复原插件源。"
+				detail += "\n替换此 code-server 的整个插件库；恢复所需的原配置保存在运行数据目录，已是微软源则复用。\n需要手动重启 code-server 后生效，不安装任何插件。卸载时恢复原插件源。"
 			case "uninstall":
 				detail += "\n恢复备份中的原插件源；需要重启 code-server 后生效。"
 				if c := m.app.S.Components[name]; c != nil && c.Ownership == "reused" {
@@ -1064,6 +979,9 @@ func (m *uiModel) history() tea.Cmd {
 	data := m.app.P.Data
 	return func() tea.Msg {
 		entries, e := os.ReadDir(filepath.Join(data, "history"))
+		if os.IsNotExist(e) {
+			return uiResult{text: "暂无可用更新历史。日志与历史目录可能已删除；不影响已安装后台运行，但无法使用缺失的历史记录回滚。"}
+		}
 		if e != nil {
 			return uiResult{err: e}
 		}
@@ -1090,6 +1008,11 @@ func (m *uiModel) history() tea.Cmd {
 }
 func (m *uiModel) backupDetails(b Backup) {
 	detail := fmt.Sprintf("ID：%s\n原路径：%s\n备份：%s\nSHA256：%s\n字节：%d\n引用：%s\n创建：%s", b.ID, b.Original, b.DataPath, b.Hash, b.Size, b.Ref, b.Created.Format("2006-01-02 15:04:05"))
+	if m.app.backupReferenced(b) {
+		detail += "\n用途：当前恢复所需原件，保存在运行数据目录，不应作为缓存删除。"
+	} else {
+		detail += "\n用途：历史备份，删除后不影响当前运行，但不能再恢复此版本。"
+	}
 	items := []uiItem{}
 	for _, action := range []string{"verify", "restore", "delete"} {
 		action := action
@@ -1143,13 +1066,13 @@ func (m *uiModel) dataMenu() {
 		}))
 	}
 	m.menu("文件清理", uiShow((*uiModel).filesMenu), items...)
-	m.note = "只处理维护目录内可清理的文件；备份通过「备份管理」单独处理。"
+	m.note = "只清理安装器目录下的日志、缓存和临时文件，不处理运行必需资料；备份通过「备份管理」单独处理。"
 	m.resultTo = uiShow((*uiModel).dataMenu)
 }
 func (m *uiModel) dataConfirm(action, target string) tea.Cmd {
-	detail := "重新关联维护目录\n新安装器目录：" + target
+	detail := "重新关联日志与历史目录\n新安装器目录：" + target + "\n仅更改可选档案位置；运行必需资料保留在已安装程序的数据目录。新目录可以为空，旧日志和历史不会自动搬移。"
 	if action == "clean" {
-		detail = "清理维护文件\n目标：" + filepath.Join(m.app.P.Data, target)
+		detail = "清理日志与历史文件\n目标：" + filepath.Join(m.app.P.Data, target)
 	}
 	return m.confirm(detail, true, func() tea.Msg {
 		if m.actions.DataAction == nil {
@@ -1363,12 +1286,14 @@ func (m *uiModel) View() string {
 			status := "未安装"
 			if m.app.S.Installed {
 				status = "已安装 · " + m.app.S.Backend
-			} else if len(m.inventory.Legacy) > 0 {
-				status = "检测到旧部署，尚无新版安装记录"
 			}
 			b.WriteString(status + "\n" + fmt.Sprintf("主机 %s · systemd=%v · container=%v\n", m.inventory.Host, m.inventory.Systemd, m.inventory.Container))
 			if m.app.S.Installed {
 				b.WriteString(uiPlain(m.runtimeSummary()) + "\n")
+				b.WriteString(uiPlain("运行必需资料 "+m.app.maintenanceRoot()+"\n日志与历史 "+m.app.P.Data) + "\n")
+				for _, warning := range m.app.maintenanceWarnings() {
+					b.WriteString(uiError.Render(uiPlain(warning)) + "\n")
+				}
 			}
 			b.WriteByte('\n')
 		}

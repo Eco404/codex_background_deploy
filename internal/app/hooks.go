@@ -45,7 +45,7 @@ func scanRoot(root string) ([]Extension, error) {
 			n, _ := f.Read(head)
 			f.Close()
 			s := string(head[:n])
-			out = append(out, Extension{Root: root, Directory: dir, Entry: entry, Version: strings.TrimPrefix(x.Name(), "openai.chatgpt-"), Hooked: strings.Contains(s, Marker), Legacy: strings.Contains(s, "codex-daemon-bridge extension hook") || strings.Contains(s, "vscode-codex-background-deploy extension hook")})
+			out = append(out, Extension{Root: root, Directory: dir, Entry: entry, Version: strings.TrimPrefix(x.Name(), "openai.chatgpt-"), Hooked: strings.Contains(s, Marker), ForeignHook: bridgeEntry(s)})
 		}
 	}
 	return out, nil
@@ -73,7 +73,7 @@ func (a *App) Attach(ctx context.Context, ex Extension) error {
 		if h == b.Hash {
 			return a.VerifyBackup(b.BackupID)
 		}
-		if ex.Hooked || ex.Legacy {
+		if ex.Hooked || ex.ForeignHook {
 			return fmt.Errorf("入口被其他管理者修改，保留: %s", ex.Entry)
 		}
 		// An extension update replaced the entry. Keep its earlier original as history.
@@ -91,8 +91,8 @@ func (a *App) Attach(ctx context.Context, ex Extension) error {
 	if ex.Hooked {
 		return fmt.Errorf("入口已有标记但缺少所有权记录: %s", ex.Entry)
 	}
-	if ex.Legacy {
-		return fmt.Errorf("旧入口需要 migrate: %s", ex.Entry)
+	if ex.ForeignHook {
+		return fmt.Errorf("入口属于其他桥接程序；请先恢复扩展原件: %s", ex.Entry)
 	}
 	// Extension managers copy large executables asynchronously. Do not replace
 	// a file which is still being installed, even if its directory already exists.
@@ -199,7 +199,10 @@ func (a *App) DetachRoot(ctx context.Context, root string) error {
 		}
 	}
 	a.S.SelectedRoots = roots
-	return a.Save()
+	if err := a.Save(); err != nil {
+		return err
+	}
+	return a.archiveUnusedBackups()
 }
 func (a *App) Reconcile(ctx context.Context) error {
 	unlock, e := a.Lock()
@@ -213,7 +216,7 @@ func (a *App) Reconcile(ctx context.Context) error {
 	if !a.S.Installed {
 		return nil
 	}
-	if hasPending(a.P.Data) {
+	if a.hasPending() {
 		return errors.New("有待恢复事务，暂停入口检查")
 	}
 	if e = a.EnsureData(); e != nil {
@@ -241,5 +244,5 @@ func (a *App) Reconcile(ctx context.Context) error {
 	if len(issues) > 0 {
 		return errors.New(strings.Join(issues, "; "))
 	}
-	return nil
+	return a.archiveUnusedBackups()
 }

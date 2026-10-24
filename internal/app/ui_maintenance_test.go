@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -37,7 +36,7 @@ func TestUIWaitIdleRequiresConfirmationAndUsesSafeOperation(t *testing.T) {
 	}
 }
 
-func TestUILegacyUpdaterOnlyOffersDetectedRecordAndBlocksFailedPreview(t *testing.T) {
+func TestUIMaintenanceOmitsRemovedLegacyUpdaterOperation(t *testing.T) {
 	a := engineApp(t)
 	a.S.Installed = true
 	m := &uiModel{ctx: context.Background(), app: a}
@@ -49,11 +48,10 @@ func TestUILegacyUpdaterOnlyOffersDetectedRecordAndBlocksFailedPreview(t *testin
 	}
 	engineFile(t, filepath.Join(a.P.Data, ".marker"), "test")
 	engineFile(t, filepath.Join(a.S.CodexHome, "app-server-daemon", "app-server-updater.pid"), "unverified")
-	m.actions.PreviewLegacyUpdater = func(context.Context) (string, error) { return "身份冲突", errors.New("unknown owner") }
-	m.actions.CleanupLegacyUpdater = func(context.Context, bool) error { t.Fatal("failed preview was applied"); return nil }
 	m.maintenanceMenu()
-	uiDrain(t, m, uiChooseTest(t, m, "检查并清理旧 updater"))
-	if m.screen != "result" || m.err == nil || !strings.Contains(m.err.Error(), "身份冲突") {
-		t.Fatal("unknown updater did not remain inspection-only")
+	for _, item := range m.items {
+		if strings.Contains(item.label, "updater") {
+			t.Fatal("removed updater operation was offered")
+		}
 	}
 }

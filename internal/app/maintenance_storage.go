@@ -1,0 +1,56 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"golang.org/x/sys/unix"
+)
+
+// This directory is part of the installation, never disposable installer data.
+func (a *App) maintenanceRoot() string { return filepath.Join(a.P.Runtime, "maintenance") }
+func (a *App) hasPending() bool        { return hasPending(a.maintenanceRoot()) }
+
+func (a *App) checkLayout() error {
+	if a.S.MaintenanceVersion != 2 {
+		return errors.New("此部署使用旧目录布局；请先用旧版程序卸载，再安装新版，不支持自动迁移目录布局")
+	}
+	return nil
+}
+
+func (a *App) artifactsAvailable() bool {
+	return checkParents(a.P.Data) == nil && directoryExists(a.P.Data) && unix.Access(a.P.Data, unix.W_OK|unix.X_OK) == nil
+}
+
+// Only explicit installation/download/relink operations create optional files.
+// A deleted installer directory is never silently recreated by a running service.
+func (a *App) ensureArtifacts() error {
+	if err := checkParents(a.P.Data); err != nil {
+		return err
+	}
+	root := filepath.Dir(a.P.Data)
+	if !directoryExists(root) {
+		return fmt.Errorf("安装器目录不存在 %s；请用 data relink DIR 关联现存目录后再下载或保存日志", root)
+	}
+	if Within(root, a.P.Runtime) || Within(a.P.Runtime, a.P.Data) {
+		return errors.New("安装器资料目录不能包含运行目录，也不能放在运行目录内")
+	}
+	for _, n := range []string{"backups", "logs", "cache", "tmp", "history", "reports"} {
+		if err := os.MkdirAll(filepath.Join(a.P.Data, n), 0700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Completed history is optional. A disappearing archive must not leave a
+// successful service switch in maintenance mode with an active transaction.
+func (a *App) archiveHistory(t *Transaction, raw []byte) {
+	if a.artifactsAvailable() {
+		if err := AtomicWrite(filepath.Join(a.P.Data, "history", t.ID+".json"), raw, 0600); err != nil {
+			a.event("history_unavailable", err.Error())
+		}
+	}
+}
