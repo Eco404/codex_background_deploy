@@ -35,7 +35,9 @@ func (a *App) waitCodexAppReady(ctx context.Context, c *Component, port int) err
 			r, e := client.Get(fmt.Sprintf("http://127.0.0.1:%d/", port))
 			if e == nil {
 				r.Body.Close()
-				return nil
+				if r.StatusCode >= 200 && r.StatusCode < 400 {
+					return nil
+				}
 			}
 		}
 		select {

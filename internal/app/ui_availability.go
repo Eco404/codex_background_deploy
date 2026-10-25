@@ -118,6 +118,21 @@ func (m *uiModel) componentActionBlock(action string) string {
 	if action == "install" {
 		return m.componentInstallBlock(m.component, false)
 	}
+	if m.component == "codexapp" && action == "update" {
+		c := m.app.S.Components["codexapp"]
+		if c == nil || c.Status != "installed" {
+			return "请先完成 CodexApp 安装和配置"
+		}
+		if c.Ownership == "reused" {
+			if reason := m.app.CodexAppExternalBlock(); reason != "" {
+				return reason
+			}
+		}
+		node := c.Options["node"]
+		if node == "" || !executable(node) || !executable(filepath.Join(filepath.Dir(node), "npm")) {
+			return "缺少已配置的 Node 或同目录 npm，请先修复组件环境"
+		}
+	}
 	if m.component == "marketplace" && action == "repair" && os.Getenv("EXTENSIONS_GALLERY") != "" {
 		return "EXTENSIONS_GALLERY 正在覆盖插件源，请先处理容器环境配置"
 	}

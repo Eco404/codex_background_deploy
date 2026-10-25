@@ -21,6 +21,9 @@ go test -c -o installer-data/tmp/ui-tests ./internal/app
 /path/to/venv/bin/python scripts/test_ui.py
 # 插件源：隔离临时安装目录内验证切换、恢复、镜像重置与失败保护
 go test ./internal/app -run Marketplace -count=1
+# CodexApp：真实 Node/npm、本地假 npm 源和独立 Codex 后台，无模型请求
+CB_TEST_NODE=/absolute/node CB_TEST_CODEX=/absolute/codex \
+  /path/to/venv/bin/python scripts/test_codexapp.py
 ```
 
 构建缓存、测试临时文件与报告均在 installer-data 下。`dist/codex-bg-linux-amd64`、`dist/codex-bg-linux-arm64` 和 `dist/SHA256SUMS` 纳入 Git；修改 Go 源码后应运行 `bash scripts/build.sh`，将这三个文件一同提交。根目录的本机 `codex-bg` 副本、完整 tar.gz 安装包及维护资料仍忽略，不重复存入仓库。
@@ -28,6 +31,8 @@ go test ./internal/app -run Marketplace -count=1
 构建脚本也生成各架构完整 tar.gz，包含 README 和 `docs/` 使用文档。完整安装包可直接解压运行。仅在单独使用 `install.sh`、没有本地程序或 `dist/` 预编译文件时，才需要通过 `CODEX_BG_DOWNLOAD_BASE=https://...` 指定真实下载地址。已有根目录 `codex-bg` 时脚本优先使用它；拉取新版预编译文件后，可移除安装器目录的该副本，再运行 `./install.sh` 重新校验提取。此操作不删除已部署到运行目录的后台程序，后台版本更新仍通过“更新核心”执行。包内 checksum 校验防止传输损坏，签名发布流程尚未建立。
 
 隔离测试覆盖 Go 协议、EOF/握手超时、独立进程组、所有权和备份、环境复用、组件与终端集成、TUI 确认流程。端到端脚本用本地假 Responses 服务验证唯一客户端断开后任务完成、扩展更新自动接管、更新/回退/卸载以及无测试进程残留。
+
+`scripts/test_codexapp.py` 为 CodexApp 更新与卸载提供独立 CLI 验收：创建临时 HOME、运行目录和仅本机可访问的 npm 源，用真实 npm 安装无外部依赖的测试 WebUI。覆盖预览、非交互确认、外部安装维护授权、同版本跳过、版本切换、启动失败恢复、密码和桥接配置保留、停止状态保留、两种安装来源的卸载以及共享后台不重启；另验证明确更新核心后，已配置的 WebUI 能恢复运行。它只在隔离环境启动真实 Codex，不请求模型；不调用当前机器的 CodexApp。报告保存于 `installer-data/reports/codexapp-integration.json`，详细测试文件位于 `installer-data/tmp/ca-*`。
 
 旧部署迁移功能及对应测试已移除。`internal/app/runtime_integration_test.go` 保留通用运行时集成辅助程序，在隔离环境中模拟管理进程和 app-server，供运行控制、socket 恢复等测试使用，不依赖旧部署。
 

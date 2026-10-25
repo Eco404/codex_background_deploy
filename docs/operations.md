@@ -130,7 +130,7 @@ Node、Miniconda、CodexApp 在普通Linux和容器都可选，默认关闭。�
 
 Node/Conda新安装提供shell集成开关，默认开启；`--no-shell`关闭。受支持的bash/zsh只写一个可逆配置块，Conda不自动激活base，不复制整个profile到备份。Node版本默认v22.20.0，Codex默认0.153.4，CodexApp默认0.1.90；可传明确版本。Miniconda支持官方installer版本，默认latest。
 
-复用环境只解除本工具引用，不删除其目录，不擅自升级或切换外部默认版本。Node出现用户新增global包、Conda有用户环境时，整目录删除会被阻止。组件安装失败保留可诊断状态，不误报成功；Node/Conda/CodexApp暂采用明确卸载后重装的版本维护方式，不提供原位升级。
+复用环境默认只解除本工具引用，不删除其目录，不擅自升级或切换外部默认版本。CodexApp 的外部 npm 安装另提供明确确认后更新或删除程序包的选项，见下文。Node出现用户新增global包、Conda有用户环境时，整目录删除会被阻止。组件安装失败保留可诊断状态，不误报成功；Node/Conda暂采用明确卸载后重装的版本维护方式，不提供原位升级。
 
 本工具安装的组件位于运行数据目录 `~/.local/share/codex-bg/components/`，不属于可删除的安装器档案。该目录不应用来保存项目或任意私人文件；保护检查覆盖常规 Node 全局包和 Conda 环境/base 修改，不能识别所有任意文件的用途。
 
@@ -141,6 +141,35 @@ CodexApp 的 npm 版本通过 `package.json` 与实际 CLI 入口关联，并使
 WebUI 密码文件可留空：默认位置已有密码文件时保留，首次创建随机密码，文件权限 `0600`。界面显示密码保存路径，不在日志显示密码；默认路径为 `~/.local/share/codex-bg/components/codexapp/password`，复用外部程序时也保存在工具自己的运行目录。显式指定密码文件仍需绝对路径，源文件和外部程序目录不会改动。单独登记外部 CLI 不会自动接管其服务；选择界面安装或 CLI `--configure` 才设置为由本工具启动。
 
 apti只记录经它安装的包；卸载不卸载系统包。图标备份集中保存，外部图标变化时停止恢复并保留原件。程序自身下载使用 Go HTTP；官方 Codex 安装脚本及部分组件安装仍需 curl、shell、归档工具，CodexApp 需 Node/npm，系统包操作需要必要权限；它们不是 Go 核心的运行依赖。
+
+### 更新和卸载 CodexApp
+
+界面入口为 **部署管理 → 可选组件 → CodexApp**。更新默认检查 npm 的 `latest`，也可以指定版本；目标版本与当前版本相同时不重新安装。下载使用已选择的 npm 镜像与代理，缓存和安装临时文件保存在安装器的 `installer-data/`。更新需要可用的日志与历史目录；若此前删除了安装器，请先重新关联现存目录。
+
+此功能需要已安装的核心管理程序支持 CodexApp 组件事务恢复（4.1.0 起）。使用旧版后台时，先在空闲窗口执行 `./codex-bg update`，不传 `--version` 即保留现有 Codex CLI 版本；这一次更新管理程序会短暂重启后台。后续单独维护 CodexApp 不重启核心。程序会在操作前检查恢复能力，不会向旧后台写入其无法处理的组件事务。
+
+```bash
+# 本工具安装的 CodexApp：先预览，再确认更新
+./codex-bg component update codexapp --dry-run
+./codex-bg component update codexapp
+# 指定版本时增加 --version，例如 --version 0.1.90
+
+# 复用的外部 npm 安装：显式允许维护这个程序包
+./codex-bg component update codexapp --manage-external --dry-run
+./codex-bg component update codexapp --manage-external
+
+# 默认卸载：本工具安装的程序会删除；外部程序只解除引用
+./codex-bg component uninstall codexapp
+# 如确认同时删除外部 CodexApp 程序包
+./codex-bg component uninstall codexapp --manage-external --dry-run
+./codex-bg component uninstall codexapp --manage-external
+```
+
+`--manage-external` 只授权这次操作，不会自动把其他复用环境改为由本工具管理。只支持能够可靠识别的 CodexApp 专用 npm 安装目录；共享 npm 目录、全局安装或归属不明的路径不会被猜测后删除。预览中请核对实际程序路径。非交互执行仍需 `--yes`；`--dry-run` 仅预览，不停服务或修改安装。
+
+更新先准备并验证候选程序，再短暂停止 WebUI、切换版本并检查健康；失败时恢复旧版本及原运行状态。密码、端口、固定 Node 路径和桥接配置保留，原本停止的 WebUI 不会因更新自动启动。更新和卸载 CodexApp 均不会重启共享 Codex 后台，也不删除用户的 Codex 认证、会话或项目。WebUI 更新后重新打开或刷新网页即可。
+
+若操作被强制中断，选择 **运行与维护 → 恢复未完成事务**，或执行 `./codex-bg recover`。恢复只处理这次 CodexApp 操作，校验已登记的下载进程和文件后清理或恢复；不会重启核心，也不会覆盖无法确认来源的改动。
 
 ## 文件位置
 

@@ -91,3 +91,42 @@ func TestWaitIdleRejectsUnsafeOrMisplacedFlagsWithoutWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalComponentFlagIsScopedToCodexAppMaintenance(t *testing.T) {
+	for _, args := range [][]string{
+		{"install", "--manage-external", "--yes"},
+		{"update", "--manage-external", "--yes"},
+		{"serve", "--manage-external"},
+		{"proxy", "--manage-external"},
+		{"component", "install", "codexapp", "--manage-external", "--yes"},
+		{"component", "update", "node", "--manage-external", "--yes"},
+		{"component", "uninstall", "node", "--manage-external", "--yes"},
+		{"component", "configure", "codexapp", "--manage-external", "--yes"},
+		{"component", "list", "--manage-external"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			root := t.TempDir()
+			base := []string{"--home", filepath.Join(root, "home"), "--installer-dir", filepath.Join(root, "installer"), "--runtime", filepath.Join(root, "runtime")}
+			err := run(context.Background(), append(base, args...))
+			if err == nil || !strings.Contains(err.Error(), "仅用于 component update/uninstall codexapp") {
+				t.Fatalf("external write authorization accepted outside its scope: %v", err)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("invalid command changed filesystem: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestComponentCapabilitiesDoesNotInitializeRuntime(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := run(context.Background(), []string{"component-capabilities"}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("capability query created installation files: %v %v", entries, err)
+	}
+}

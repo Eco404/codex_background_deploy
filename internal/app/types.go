@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const Version = "4.0.0"
+const Version = "4.1.0"
 const Marker = "codex-bg managed extension entry v4"
 
 type Paths struct{ Home, Installer, Data, Runtime, Socket string }
@@ -103,6 +103,7 @@ type InstallOptions struct {
 }
 type ComponentOptions struct {
 	Configure                                          bool
+	ManageExternal                                     bool
 	Path, Version, PasswordFile, Port, MediaDir, Shell string
 	ShellIntegration                                   bool
 	InstallNode                                        bool

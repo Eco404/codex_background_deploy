@@ -136,6 +136,13 @@ func (a *App) ComponentAction(ctx context.Context, action, name string, opt Comp
 		return nil
 	}
 	if action == "plan" || opt.DryRun {
+		if name == "codexapp" && (action == "update" || action == "uninstall") {
+			plan, err := a.CodexAppOperationPlan(ctx, action, opt)
+			if err == nil && a.Out != nil {
+				fmt.Fprintln(a.Out, plan)
+			}
+			return err
+		}
 		if name == "marketplace" && (action == "plan" || action == "install") {
 			inv, err := a.Discover(ctx)
 			if err != nil {
@@ -160,6 +167,9 @@ func (a *App) ComponentAction(ctx context.Context, action, name string, opt Comp
 	case "stop":
 		return a.StopComponent(ctx, name)
 	case "uninstall":
+		if name == "codexapp" {
+			return a.uninstallCodexApp(ctx, opt)
+		}
 		return a.removeComponent(ctx, name)
 	case "configure":
 		if name != "codexapp" {
@@ -189,6 +199,9 @@ func (a *App) ComponentAction(ctx context.Context, action, name string, opt Comp
 		return nil
 	case "install":
 	case "update":
+		if name == "codexapp" {
+			return a.updateCodexApp(ctx, opt)
+		}
 		return errors.New("component update requires uninstall then install; reused installations must be updated by their owner")
 	default:
 		return fmt.Errorf("unknown component action %s", action)
@@ -588,6 +601,26 @@ func (a *App) ContainerExtras(ctx context.Context) error {
 	var failures []error
 	for _, n := range []string{"apti", "branding", "marketplace", "codexapp"} {
 		if c := a.S.Components[n]; c != nil && c.Status == "installed" {
+			if n == "codexapp" {
+				unlock, err := a.codexAppLifecycleLock()
+				if err != nil {
+					failures = append(failures, err)
+					continue
+				}
+				// Re-read after taking the same lock as package operations; a
+				// captured pre-update State must not restart a removed component.
+				if err = a.Reload(); err == nil && a.codexAppMaintenancePending() {
+					err = errors.New("CodexApp has pending maintenance; recover before automatic start")
+				}
+				if err == nil {
+					err = a.StartComponent(ctx, n)
+				}
+				unlock()
+				if err != nil {
+					failures = append(failures, err)
+				}
+				continue
+			}
 			if err := a.StartComponent(ctx, n); err != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", n, err))
 			}

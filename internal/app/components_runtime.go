@@ -207,6 +207,9 @@ func componentProcessMatches(p componentProcess) bool {
 	return err == nil && s == p.Start && s != "" && (strings.Contains(argv, p.Executable+"\n") || strings.Contains(argv, p.Executable+" "))
 }
 func (a *App) runCodexApp(ctx context.Context, c *Component, foreground bool) error {
+	if err := a.checkCodexAppStartupMaintenance(); err != nil {
+		return err
+	}
 	if err := a.Health(ctx); err != nil {
 		return fmt.Errorf("core not ready: %w", err)
 	}
@@ -306,7 +309,7 @@ func (a *App) StopComponent(ctx context.Context, name string) error {
 		if !owned {
 			return nil
 		}
-		_, err := a.componentRun(ctx, nil, "systemctl", "--user", "disable", "--now", "codex-bg-codexapp.service")
+		_, err := a.componentRun(ctx, nil, "systemctl", "--user", "stop", "codex-bg-codexapp.service")
 		return err
 	}
 	path := filepath.Join(a.codexappRuntime(c), "process.json")

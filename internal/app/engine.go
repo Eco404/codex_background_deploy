@@ -483,6 +483,14 @@ func (a *App) recoverLocked(ctx context.Context) error {
 	if e = json.Unmarshal(raw, &t); e != nil {
 		return e
 	}
+	if strings.HasPrefix(t.Action, "codexapp-") {
+		unlock, err := a.codexAppLifecycleLock()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return a.recoverCodexApp(ctx, &t)
+	}
 	current, e := a.readRuntimeControl()
 	if e != nil {
 		return e

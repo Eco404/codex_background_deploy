@@ -293,7 +293,7 @@ func (a *App) AutoStart(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if a.hasPending() || c.Desired != "running" || c.Mode != "normal" || c.Status == "exhausted" || c.Status == "failed" {
+	if a.pendingBlocksCoreStart() || c.Desired != "running" || c.Mode != "normal" || c.Status == "exhausted" || c.Status == "failed" {
 		fmt.Fprintf(a.Out, "保留后台状态 %s（%s），未自动启动；请检查状态后明确启动或恢复。\n", c.Status, c.Mode)
 		return nil
 	}

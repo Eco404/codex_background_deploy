@@ -628,6 +628,9 @@ func (m *uiModel) componentMenu() {
 		actions = []string{"uninstall"}
 		if c.Status == "installed" {
 			actions = append([]string{"repair"}, actions...)
+			if m.component == "codexapp" {
+				actions = append([]string{"update"}, actions...)
+			}
 		}
 		if m.component == "codexapp" && (c.Status == "installed" || c.Status == "available") {
 			actions = append([]string{"configure"}, actions...)
@@ -635,7 +638,10 @@ func (m *uiModel) componentMenu() {
 	}
 	for _, action := range actions {
 		action := action
-		labels := map[string]string{"install": "安装 / 复用", "repair": "校验组件", "uninstall": "卸载 / 解除引用", "configure": "修改配置"}
+		labels := map[string]string{"install": "安装 / 复用", "repair": "校验组件", "uninstall": "卸载 / 解除引用", "configure": "修改配置", "update": "更新 CodexApp"}
+		if m.component == "codexapp" {
+			labels["uninstall"] = "卸载 CodexApp"
+		}
 		if m.component == "marketplace" {
 			labels["install"] = "启用 / 复用微软官方插件源"
 			labels["repair"] = "校验并重新应用插件源"
@@ -652,6 +658,9 @@ func (m *uiModel) componentMenu() {
 			m.pendingCodexApp = nil
 			if action == "configure" {
 				return m.codexAppOptions()
+			}
+			if m.component == "codexapp" && (action == "update" || action == "uninstall") {
+				return m.codexAppMaintenanceOptions()
 			}
 			if action == "uninstall" || action == "repair" {
 				return m.componentConfirm()
@@ -862,6 +871,14 @@ func (m *uiModel) finishComponentOptions() tea.Cmd {
 	name, action, opts := m.component, m.componentAction, m.componentOptions
 	next := func(m *uiModel) tea.Cmd {
 		detail := fmt.Sprintf("组件 %s · %s\n路径：%s\n版本：%s\n端口：%s\nshell 集成：%v\n同时安装 Node：%v", name, action, opts.Path, opts.Version, opts.Port, opts.ShellIntegration, opts.InstallNode)
+		if name == "codexapp" && (action == "update" || action == "uninstall") {
+			var err error
+			detail, err = m.app.CodexAppOperationPlan(m.ctx, action, opts)
+			if err != nil {
+				m.err = err
+				return nil
+			}
+		}
 		if name == "marketplace" {
 			detail = "组件 微软官方插件源 (marketplace) · " + action
 			target := m.inventory.CodeServerProduct
@@ -884,10 +901,10 @@ func (m *uiModel) finishComponentOptions() tea.Cmd {
 				}
 			}
 		}
-		if name == "codexapp" && opts.PasswordFile == "" {
+		if name == "codexapp" && (action == "install" || action == "configure") && opts.PasswordFile == "" {
 			detail += "\n密码：保留现有密码；首次自动生成\n密码文件：" + m.app.CodexAppPasswordPath()
 		}
-		if (action == "install" && name != "marketplace") || opts.InstallNode {
+		if (action == "install" && name != "marketplace") || (action == "update" && name == "codexapp") || opts.InstallNode {
 			detail += "\n" + m.app.Network.Summary()
 		}
 		return m.confirm(detail, action == "uninstall", func() tea.Msg {
@@ -897,7 +914,7 @@ func (m *uiModel) finishComponentOptions() tea.Cmd {
 			return uiResult{err: m.actions.Component(m.ctx, action, name, opts), text: "组件操作完成"}
 		})
 	}
-	if (action == "install" && name != "marketplace") || opts.InstallNode {
+	if (action == "install" && name != "marketplace") || (action == "update" && name == "codexapp") || opts.InstallNode {
 		return m.withNetwork(next)
 	}
 	return next(m)

@@ -43,6 +43,12 @@ func confirm(yes bool, message string) bool {
 	return reply == "yes"
 }
 func run(ctx context.Context, args []string) error {
+	// Queried by an installer before it creates a component transaction that
+	// the independently installed runtime must know how to recover.
+	if len(args) == 1 && args[0] == "component-capabilities" {
+		fmt.Println("codexapp-lifecycle-v1")
+		return nil
+	}
 	home, installer, runtimeDir := "", "", ""
 	i := 0
 	for i < len(args) && strings.HasPrefix(args[i], "--") {
@@ -96,6 +102,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		if arg == "--wait-idle" && command != "update" {
 			return errors.New("--wait-idle 仅用于 update")
+		}
+		if arg == "--manage-external" && command != "component" {
+			return errors.New("--manage-external 仅用于 component update/uninstall codexapp")
 		}
 	}
 	if command == "autostart" {
@@ -151,6 +160,8 @@ func run(ctx context.Context, args []string) error {
 			cop.InstallNode = true
 		case "--configure":
 			cop.Configure = true
+		case "--manage-external":
+			cop.ManageExternal = true
 		case "--mirrors":
 			network.UseMirrors = true
 		case "--no-proxy":
@@ -211,6 +222,9 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 	opt.Yes = yes
+	if cop.ManageExternal && (command != "component" || len(positional) != 2 || positional[1] != "codexapp" || (positional[0] != "update" && positional[0] != "uninstall")) {
+		return errors.New("--manage-external 仅用于 component update/uninstall codexapp")
+	}
 	opt.Force = force
 	opt.DryRun = dry
 	if waitIdle > 0 && force {
@@ -315,15 +329,22 @@ func run(ctx context.Context, args []string) error {
 			return json.NewEncoder(os.Stdout).Encode(a.S.Components)
 		}
 		if len(positional) != 2 {
-			return errors.New("component list/install/configure/uninstall NAME")
+			return errors.New("component list 或 component install/update/configure/start/stop/repair/uninstall/status NAME")
 		}
 		if positional[0] != "list" && positional[0] != "status" && positional[0] != "plan" && !dry {
+			if positional[1] == "codexapp" && (positional[0] == "update" || positional[0] == "uninstall") {
+				preview, err := a.CodexAppOperationPlan(ctx, positional[0], cop)
+				if err != nil {
+					return err
+				}
+				fmt.Println(preview)
+			}
 			if positional[0] == "install" && positional[1] == "marketplace" {
 				if err := a.ManagedComponent(ctx, "plan", "marketplace", cop); err != nil {
 					return err
 				}
 			}
-			if (positional[0] == "install" && positional[1] != "marketplace") || cop.InstallNode {
+			if (positional[0] == "install" && positional[1] != "marketplace") || (positional[0] == "update" && positional[1] == "codexapp") || cop.InstallNode {
 				fmt.Println(network.Summary())
 			}
 			if !confirm(yes, "确认组件操作："+strings.Join(positional, " ")) {
@@ -378,7 +399,7 @@ func run(ctx context.Context, args []string) error {
 
 var _ = filepath.Separator
 
-const help = `Codex 后台管理 4.0
+const help = `Codex 后台管理 4.1
 无参数：状态首页和交互向导；非交互：只读状态。
 全局参数（命令前）：--home DIR --installer-dir DIR --runtime DIR
 
@@ -392,8 +413,11 @@ update [--version VERSION] [--wait-idle 30m] [--yes] [--force]
 rollback TRANSACTION_ID [--yes] [--force]
 record-socket-owner [--yes] # 不重启，仅校验并登记当前 socket 归属
 uninstall [--yes] [--force]
-component install|configure|repair|uninstall|status|plan NAME [--path PATH] [--version VERSION]
+component install|update|configure|start|stop|repair|uninstall|status|plan NAME [--path PATH] [--version VERSION]
   [--no-shell] [--password-file FILE] [--port PORT] [--configure] [--dry-run] [--yes]
+  update codexapp: 版本留空查询最新版；保留密码、端口与桥接，失败恢复原版本
+  update/uninstall codexapp --manage-external: 明确允许修改已复用的专用 npm 安装
+  uninstall codexapp: 默认保留外部程序包，仅停止 Web 并解除引用
   marketplace: 仅 code-server 容器，选择微软官方插件源；不安装插件
   install --component marketplace 可与核心一起选择
 安装/组件/更新下载选项（仅本次操作，不修改全局配置）：
@@ -403,5 +427,5 @@ component install|configure|repair|uninstall|status|plan NAME [--path PATH] [--v
 backup list|show|path|verify|restore|delete|prune [ID] [--force] [--yes]
 data status|path|clean logs|cache|tmp|relink INSTALLER_DIR [--yes]
 
-外部环境只复用；强删备份不可恢复；状态/诊断不会启动服务或请求模型。
+外部环境默认只复用；强删备份不可恢复；状态/诊断不会启动服务或请求模型。
 `

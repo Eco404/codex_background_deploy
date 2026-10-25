@@ -20,7 +20,8 @@ type Transaction struct {
 	Resources       []TxResource
 	NewBindings     []string
 	Stage           string
-	PreviousControl *runtimeControl `json:",omitempty"`
+	PreviousControl *runtimeControl      `json:",omitempty"`
+	CodexApp        *codexAppTransaction `json:",omitempty"`
 }
 
 func hasPending(data string) bool {
