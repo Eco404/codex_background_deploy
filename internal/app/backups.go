@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
 func (a *App) backupMeta(id string) string {
-	return filepath.Join(a.maintenanceRoot(), "backups", id, "backup.json")
+	return backupMetadata(a.P.Data, id)
 }
 func validID(id string) bool {
 	if id == "" {
@@ -26,70 +27,49 @@ func validID(id string) bool {
 	return true
 }
 func (a *App) SaveBackup(b Backup) error {
-	return a.saveBackupAt(a.maintenanceRoot(), b)
+	return a.saveBackupAt(a.P.Data, b)
 }
+
+// Backup records exist only in installer-data. Runtime state may retain a
+// dependency ID, but never an index capable of resurrecting deleted history.
 func (a *App) ReadBackup(id string) (Backup, error) {
-	var b Backup
-	if !validID(id) {
-		return b, errors.New("无效备份ID")
+	b, err := readBackupMetadata(a.P.Data, id)
+	if err != nil {
+		return b, err
 	}
-	raw, e := os.ReadFile(a.backupMeta(id))
-	if e != nil {
-		return b, e
+	if !a.validBackupContent(id, b.DataPath) {
+		return b, errors.New("备份路径不属于已绑定的安装器资料目录")
 	}
-	if e = json.Unmarshal(raw, &b); e != nil {
-		return b, e
+	if err := checkParents(b.DataPath); err != nil {
+		return b, err
 	}
-	if b.ID != id || !a.validBackupContent(b.ID, b.DataPath) {
-		return b, errors.New("备份目录记录无效")
-	}
-	optional := b.DataPath == backupContent(a.P.Data, id) && !a.backupReferenced(b)
-	if e = checkParents(b.DataPath); e != nil {
-		if optional {
-			b.Deleted = true
-			return b, nil
-		}
-		return b, e
-	}
-	if info, err := os.Stat(b.DataPath); errors.Is(err, os.ErrNotExist) {
-		// Inspection is read-only, but must not claim that deleted archives exist.
+	info, err := os.Lstat(b.DataPath)
+	if errors.Is(err, os.ErrNotExist) {
 		b.Deleted = true
 	} else if err != nil {
-		if optional {
-			b.Deleted = true
-		} else {
-			return b, err
-		}
+		return b, err
 	} else if !info.Mode().IsRegular() {
-		if optional {
-			b.Deleted = true
-		} else {
-			return b, errors.New("备份内容不是普通文件")
-		}
+		return b, errors.New("备份内容不是普通文件")
 	}
 	return b, nil
 }
 func (a *App) Backups() ([]Backup, error) {
-	entries, e := os.ReadDir(filepath.Join(a.maintenanceRoot(), "backups"))
-	if errors.Is(e, os.ErrNotExist) {
+	ids, err := backupDirectories(a.P.Data)
+	if errors.Is(err, os.ErrNotExist) {
 		return []Backup{}, nil
 	}
-	if e != nil {
-		return nil, e
+	if err != nil {
+		return nil, err
 	}
+	sort.Strings(ids)
 	out := []Backup{}
-	for _, entry := range entries {
-		if !entry.IsDir() || !validID(entry.Name()) {
+	for _, id := range ids {
+		b, err := a.ReadBackup(id)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		b, e := a.ReadBackup(entry.Name())
-		if errors.Is(e, os.ErrNotExist) {
-			// Content copied before a crash is not a registered backup. Its
-			// incomplete directory must not disable future entry maintenance.
-			continue
-		}
-		if e != nil {
-			return out, e
+		if err != nil {
+			return out, err
 		}
 		out = append(out, b)
 	}
@@ -97,6 +77,9 @@ func (a *App) Backups() ([]Backup, error) {
 }
 func (a *App) BackupFile(path, kind, ref string) (Backup, error) {
 	var b Backup
+	if a.RuntimeProcess {
+		return b, errors.New("后台不创建安装器恢复备份")
+	}
 	if e := a.EnsureData(); e != nil {
 		return b, e
 	}
@@ -107,6 +90,16 @@ func (a *App) BackupFile(path, kind, ref string) (Backup, error) {
 	if !info.Mode().IsRegular() {
 		return b, fmt.Errorf("备份只接受普通文件: %s", path)
 	}
+	var configMetadata *ConfigFileMetadata
+	if kind == "codex-proxy" {
+		configMetadata, e = configFileMetadata(path)
+		if e != nil {
+			return b, e
+		}
+		if configMetadata == nil {
+			return b, fmt.Errorf("备份期间配置文件已消失: %s", path)
+		}
+	}
 	h, e := Hash(path)
 	if e != nil {
 		return b, e
@@ -116,29 +109,35 @@ func (a *App) BackupFile(path, kind, ref string) (Backup, error) {
 		return b, e
 	}
 	for _, old := range items {
-		if !old.Deleted && old.Original == path && old.Hash == h && old.Kind == kind &&
+		if !old.Deleted && old.Original == path && old.Hash == h && old.Kind == kind && old.Mode == uint32(info.Mode().Perm()) && configMetadataEqual(old.ConfigMetadata, configMetadata) &&
 			(old.Ref == ref || old.Ref == "" && !a.backupReferenced(old)) {
 			if got, e := Hash(old.DataPath); e == nil && got == h {
-				// Reusing an archive must make it safe for the new operation;
-				// historical content may live in disposable installer-data.
+				// Reuse verified recovery bytes in the same installer directory.
 				old.Ref = ref
 				return a.promoteBackup(old)
 			}
 		}
 	}
 	b = Backup{ID: ID(), Original: path, Kind: kind, Hash: h, Mode: uint32(info.Mode().Perm()), Size: info.Size(), Created: time.Now().UTC(), Ref: ref}
-	b.DataPath = filepath.Join(a.maintenanceRoot(), "backups", b.ID, "content")
+	b.ConfigMetadata = configMetadata
+	b.DataPath = backupContent(a.P.Data, b.ID)
 	if e = copyFile(path, b.DataPath, 0600); e != nil {
 		return b, e
 	}
 	if check, e := Hash(b.DataPath); e != nil || check != h {
 		return b, errors.New("备份校验失败")
 	}
+	if configMetadata != nil {
+		current, e := configFileMetadata(path)
+		if e != nil || !configMetadataEqual(current, configMetadata) {
+			return b, fmt.Errorf("备份期间配置归属或权限已变化: %s", path)
+		}
+	}
 	// A newly captured original is required until the operation that created
 	// its reference has committed. Do not archive it based on the pre-attach
 	// state: Attach and component installers register the reference immediately
 	// after BackupFile returns.
-	if e = writeBackupMetadata(a.maintenanceRoot(), b); e != nil {
+	if e = writeBackupMetadata(a.P.Data, b); e != nil {
 		return b, e
 	}
 	return a.ReadBackup(b.ID)
@@ -168,7 +167,26 @@ func (a *App) RestoreBackup(id string) error {
 	if e = a.VerifyBackup(id); e != nil {
 		return e
 	}
-	if e = a.ReplaceFile(b.DataPath, b.Original, os.FileMode(b.Mode)); e != nil {
+	if b.ConfigMetadata != nil {
+		data, err := os.ReadFile(b.DataPath)
+		if err != nil {
+			return err
+		}
+		expected := ""
+		metadata, err := configFileMetadata(b.Original)
+		if err != nil {
+			return err
+		}
+		if metadata != nil {
+			expected, err = Hash(b.Original)
+			if err != nil {
+				return err
+			}
+		}
+		if e = a.replaceConfigFile(b.Original, data, b.ConfigMetadata, expected, b.ID); e != nil {
+			return e
+		}
+	} else if e = a.ReplaceFile(b.DataPath, b.Original, os.FileMode(b.Mode)); e != nil {
 		return e
 	}
 	h, e := Hash(b.Original)
@@ -282,12 +300,6 @@ func (a *App) BackupAction(ctx context.Context, action, id string, force bool) e
 		}
 		return a.archiveUnusedBackups()
 	case "restore":
-		// Active extension restores must also disable automatic re-hooking for that root.
-		for _, bind := range a.S.Bindings {
-			if bind.BackupID == id {
-				return a.DetachRoot(ctx, bind.Root)
-			}
-		}
 		b, e := a.ReadBackup(id)
 		if e != nil {
 			return e
@@ -310,7 +322,8 @@ func (a *App) DataAction(ctx context.Context, action, target string) error {
 	}
 	if action == "status" {
 		for _, item := range []struct{ name, root string }{
-			{"运行维护资料", a.maintenanceRoot()},
+			{"后台维护资料", filepath.Join(a.P.Runtime, "maintenance")},
+			{"后台日志", filepath.Join(a.P.Runtime, "logs")},
 			{"backups", filepath.Join(a.P.Data, "backups")},
 			{"logs", filepath.Join(a.P.Data, "logs")},
 			{"cache", filepath.Join(a.P.Data, "cache")},

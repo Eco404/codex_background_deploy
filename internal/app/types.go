@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const Version = "4.1.0"
+const Version = "4.3.0"
 const Marker = "codex-bg managed extension entry v4"
 
 type Paths struct{ Home, Installer, Data, Runtime, Socket string }
@@ -44,7 +44,6 @@ type Binding struct {
 	Root           string    `json:"root"`
 	Entry          string    `json:"entry"`
 	Version        string    `json:"version"`
-	BackupID       string    `json:"backup_id"`
 	Hash           string    `json:"hash"`
 	LastConnection time.Time `json:"last_connection,omitempty"`
 }
@@ -64,10 +63,10 @@ type Component struct {
 	Options   map[string]string `json:"options,omitempty"`
 }
 type State struct {
+	CodexProxy         *CodexProxyState      `json:"codex_proxy,omitempty"`
 	Schema             int                   `json:"schema"`
 	Installed          bool                  `json:"installed"`
 	Installer          string                `json:"installer"`
-	DataID             string                `json:"data_id"`
 	MaintenanceVersion int                   `json:"maintenance_version,omitempty"`
 	CodexHome          string                `json:"codex_home"`
 	Backend            string                `json:"backend"`
@@ -82,18 +81,20 @@ type State struct {
 	AutoRestart        *bool                 `json:"auto_restart,omitempty"`
 }
 type Backup struct {
-	ID       string    `json:"id"`
-	Kind     string    `json:"kind"`
-	Original string    `json:"original"`
-	DataPath string    `json:"data_path"`
-	Hash     string    `json:"hash"`
-	Mode     uint32    `json:"mode"`
-	Size     int64     `json:"size"`
-	Created  time.Time `json:"created"`
-	Ref      string    `json:"ref,omitempty"`
-	Deleted  bool      `json:"deleted,omitempty"`
+	ConfigMetadata *ConfigFileMetadata `json:"config_metadata,omitempty"`
+	ID             string              `json:"id"`
+	Kind           string              `json:"kind"`
+	Original       string              `json:"original"`
+	DataPath       string              `json:"data_path"`
+	Hash           string              `json:"hash"`
+	Mode           uint32              `json:"mode"`
+	Size           int64               `json:"size"`
+	Created        time.Time           `json:"created"`
+	Ref            string              `json:"ref,omitempty"`
+	Deleted        bool                `json:"deleted,omitempty"`
 }
 type InstallOptions struct {
+	CodexProxy                                      *CodexProxyOptions
 	NoAutoRestart                                   bool
 	Backend, CodexPath, CodexVersion, EntrypointDir string
 	Roots                                           []string
@@ -110,16 +111,20 @@ type ComponentOptions struct {
 	Yes, DryRun                                        bool
 }
 type App struct {
-	Network  NetworkOptions
-	P        Paths
-	S        State
-	Out, Err io.Writer
+	// RuntimeProcess separates autonomous service activity from installer work.
+	RuntimeProcess bool
+	Network        NetworkOptions
+	P              Paths
+	S              State
+	Out, Err       io.Writer
 	// Injectable only for isolated tests. Production uses exec.CommandContext.
 	RunCommand func(context.Context, string, []string, []string) ([]byte, error)
 }
 
 // The UI invokes these same operations as CLI. No UI mutation logic.
 type UIActions struct {
+	ConfigureProxy func(context.Context, CodexProxyOptions) error
+	RestoreProxy   func(context.Context, bool, bool) error
 	UpdateWhenIdle func(context.Context, string, time.Duration) error
 	Recover        func(context.Context) error
 	Inventory      func(context.Context) (Inventory, error)

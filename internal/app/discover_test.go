@@ -283,8 +283,7 @@ func TestUICoreActionsDefaultToSafeWithoutForce(t *testing.T) {
 			m.app.P.Data = t.TempDir()
 			discoveryFixture(t, filepath.Join(m.app.P.Data, "history", "abc.json"), `{"Action":"update"}`)
 			m.app.S.Installed = true
-			m.app.S.MaintenanceVersion = 2
-			m.app.S.MaintenanceVersion = 2
+			m.app.S.MaintenanceVersion = 3
 			m.app.S.Codex.Source = "managed"
 			uiChooseTest(t, m, "部署管理")
 			switch action {
@@ -322,8 +321,7 @@ func TestUIRepairUsesRepairCallbackAndManagedSelectionIsExplicit(t *testing.T) {
 	called := false
 	m := &uiModel{ctx: context.Background(), app: &App{}, actions: UIActions{Repair: func(context.Context) error { called = true; return nil }}}
 	m.app.S.Installed = true
-	m.app.S.MaintenanceVersion = 2
-	m.app.S.MaintenanceVersion = 2
+	m.app.S.MaintenanceVersion = 3
 	m.app.P.Data = t.TempDir()
 	m.home()
 	uiChooseTest(t, m, "运行与维护")

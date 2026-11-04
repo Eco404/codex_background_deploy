@@ -365,9 +365,11 @@ func TestCodexAppPendingDoesNotBlockCoreButBlocksWeb(t *testing.T) {
 		t.Fatal("verified package cannot be started")
 	}
 	tx.CodexApp = nil
-	_ = a.saveTx(tx)
-	if !a.pendingBlocksCoreStart() {
-		t.Fatal("invalid journal accepted")
+	if err = a.saveTx(tx); err == nil {
+		t.Fatal("invalid transaction was accepted for persistence")
+	}
+	if a.pendingBlocksCoreStart() {
+		t.Fatal("rejected malformed transaction changed the prior Web-only gate")
 	}
 	tx.Action = "update"
 	_ = a.saveTx(tx)

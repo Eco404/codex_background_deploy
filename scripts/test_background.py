@@ -47,6 +47,15 @@ ENV = {
     "TMPDIR": str(ROOT),
     "USER": str(os.getuid()),
 }
+INSTALLER_CACHE_KEYS = (
+    "npm_config_cache", "NPM_CONFIG_CACHE", "PIP_CACHE_DIR", "CONDA_PKGS_DIRS",
+    "GOPATH", "GOMODCACHE", "GOCACHE", "GOTMPDIR",
+)
+ENV.update({key: str(DATA / "cache" / key) for key in INSTALLER_CACHE_KEYS})
+ENV.update({key: str(DATA / "tmp") for key in ("TMPDIR", "TMP", "TEMP")})
+ENV["GOTOOLCHAIN"] = "local"
+ENV["CODEX_BG_BUILD_ROOT"] = str(INSTALLER)
+ENV["PATH"] = f"{DATA / 'cache/toolchain/go/bin'}:{ENV['PATH']}"
 BASE = [
     str(BINARY),
     "--home",
@@ -125,6 +134,19 @@ def check_runtime_working_directories(stage):
         check(
             f"{name} uses persistent HOME as cwd and PWD {stage}",
             cwd == HOME and cwd.is_dir() and env.get(b"PWD") == str(HOME).encode(),
+        )
+        runtime_tmp = RUNTIME / "run/tmp"
+        check(
+            f"{name} uses available runtime temporary directories {stage}",
+            runtime_tmp.is_dir()
+            and all(env.get(key.encode()) == str(runtime_tmp).encode()
+                    for key in ("TMPDIR", "TMP", "TEMP")),
+        )
+        check(
+            f"{name} does not inherit installer cache or build environment {stage}",
+            all(key.encode() not in env for key in INSTALLER_CACHE_KEYS)
+            and b"GOTOOLCHAIN" not in env and b"CODEX_BG_BUILD_ROOT" not in env
+            and str(DATA).encode() not in env.get(b"PATH", b""),
         )
 
 
@@ -492,8 +514,14 @@ try:
         "auditable maintenance history retained before optional data removal",
         (DATA / "history").is_dir() and (DATA / "backups").is_dir(),
     )
-    required_backups = [binding["backup_id"] for binding in state()["bindings"]]
-    check("both originals remain registered before installer removal", len(required_backups) == 2)
+    check("extension bindings never retain original plugin backups",
+          all(not binding.get("backup_id") for binding in state()["bindings"]))
+    archived_backups = [path.parent.name for path in (DATA / "backups").glob("*/backup.json")]
+    check("historical content and indexes are stored together in disposable data",
+          bool(archived_backups) and all((DATA / "backups" / item / "content").is_file()
+                                        for item in archived_backups))
+    check("runtime retains no duplicate indexes for historical backups",
+          all(not (RUNTIME / "maintenance/backups" / item).exists() for item in archived_backups))
     check_runtime_working_directories("before installer removal")
 
     # Delete only the dedicated installer fixture, never PROJECT or its data.
@@ -512,6 +540,11 @@ try:
         "installed program remains healthy without its installer",
         "initialize 正常" in command("status", installed=True).stdout,
     )
+    remaining_list = command("backup", "list", installed=True).stdout
+    check("deleted historical backups disappear from read-only backup listing",
+          json.loads(remaining_list) == [])
+    check("missing logs are explained without recreating the installer",
+          "日志目录不存在" in command("logs", installed=True).stdout and not INSTALLER.exists())
     before_removal_crash = json.loads(control_file.read_text())
     removal_crash_pid = before_removal_crash["child"]["pid"]
     check("post-removal crash target belongs to isolated test", removal_crash_pid in own_processes())
@@ -530,13 +563,8 @@ try:
         and removal_recovered.get("last_exit", {}).get("signal") == "SIGKILL",
     )
     check_runtime_working_directories("after post-removal crash recovery")
-    for backup_id in required_backups:
-        command("backup", "verify", backup_id, installed=True)
-    check(
-        "required original copies remain verifiable after installer removal",
-        all((RUNTIME / "maintenance/backups" / item / "content").is_file()
-            for item in required_backups),
-    )
+    check("service logs persist outside the removed installer",
+          (RUNTIME / "logs").is_dir() and bool(list((RUNTIME / "logs").glob("*.log"))))
     command("stop", "--yes", installed=True)
     command("start", "--yes", installed=True)
     check(
@@ -562,8 +590,9 @@ try:
     )
     bindings = state()["bindings"]
     check("all three extension versions retain independent bindings", len(bindings) == 3)
-    for binding in bindings:
-        command("backup", "verify", binding["backup_id"], installed=True)
+    check("automatic plugin upgrade creates no original backups",
+          all(not binding.get("backup_id") for binding in bindings)
+          and not (RUNTIME / "maintenance/backups").exists())
     check("automatic maintenance does not recreate installer", not INSTALLER.exists())
     fourth = connect(later_entry, "after-installer-removal")
     saved = request(
@@ -576,18 +605,33 @@ try:
     fourth.stdin.close()
     fourth.wait(timeout=5)
     check("installer removal causes no model request replay", len(RESULT["provider_requests"]) == 1)
+
+    # Opening the installer explicitly prepares its saved optional directory.
+    # It must neither restart the core nor resurrect archived backup indexes.
+    startup_pid = json.loads(control_file.read_text())["child"]["pid"]
+    startup = command(installed=True)
+    check("opening installer recreates the persisted optional data binding",
+          "已按保存的绑定路径重新创建" in startup.stdout
+          and all((DATA / part).is_dir() for part in
+                  ["backups", "logs", "cache", "tmp", "history", "reports"]))
+    startup_list = command("backup", "list", installed=True).stdout
+    check("reopening installer leaves all erased backup indexes absent",
+          json.loads(startup_list) == [])
+    check("opening installer does not restart the active Codex process",
+          json.loads(control_file.read_text())["child"]["pid"] == startup_pid)
+    shutil.rmtree(INSTALLER)
     command("uninstall", "--yes", installed=True)
     check(
-        "first extension original restored byte-for-byte",
-        first_entry.read_bytes() == first_original,
+        "first owned wrapper removed for plugin reinstall",
+        not first_entry.exists(),
     )
     check(
-        "new extension original restored byte-for-byte",
-        new_entry.read_bytes() == new_original,
+        "updated owned wrapper removed for plugin reinstall",
+        not new_entry.exists(),
     )
     check(
-        "extension installed after installer removal restores byte-for-byte",
-        later_entry.read_bytes() == later_original,
+        "automatically bound wrapper removed without touching plugin directory",
+        not later_entry.exists() and later_entry.parent.is_dir(),
     )
     check(
         "external Codex and CodexHome preserved",

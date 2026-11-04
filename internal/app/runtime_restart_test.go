@@ -15,7 +15,7 @@ import (
 func restartFixture(t *testing.T, script string, enabled bool) (*App, string, runtimeRestartPolicy) {
 	t.Helper()
 	root := runtimeTestDir(t)
-	a := &App{P: Paths{Home: root, Runtime: filepath.Join(root, "runtime"), Data: filepath.Join(root, "data"), Socket: filepath.Join(root, "codex.sock")}, S: State{MaintenanceVersion: 2, AutoRestart: &enabled, Codex: Candidate{Version: "fixture-1"}}}
+	a := &App{P: Paths{Home: root, Runtime: filepath.Join(root, "runtime"), Data: filepath.Join(root, "data"), Socket: filepath.Join(root, "codex.sock")}, S: State{MaintenanceVersion: 3, AutoRestart: &enabled, Codex: Candidate{Version: "fixture-1"}}}
 	for _, dir := range []string{filepath.Join(a.P.Runtime, "run"), filepath.Join(a.P.Data, "logs")} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)

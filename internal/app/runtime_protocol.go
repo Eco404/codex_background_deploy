@@ -202,16 +202,10 @@ func runtimeShouldProxy(args []string) bool {
 	}
 	return app
 }
-func runtimeEnv(home, codexHome string) []string {
-	env := []string{}
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "CODEX_HOME=") && !strings.HasPrefix(v, "HOME=") {
-			env = append(env, v)
-		}
-	}
-	return append(env, "CODEX_HOME="+codexHome, "HOME="+home)
-}
 func (a *App) Proxy(ctx context.Context, bindingID string, args []string) error {
+	service := *a
+	a = &service
+	a.RuntimeProcess = true
 	output := a.Out
 	if output == nil {
 		output = os.Stdout
@@ -221,8 +215,11 @@ func (a *App) Proxy(ctx context.Context, bindingID string, args []string) error 
 		errout = os.Stderr
 	}
 	if !runtimeShouldProxy(args) {
+		if err := a.prepareRuntimeEnvironment(); err != nil {
+			return err
+		}
 		cmd := exec.CommandContext(ctx, a.S.Codex.Path, args...)
-		cmd.Env = runtimeEnv(a.P.Home, a.S.CodexHome)
+		cmd.Env = a.serviceEnvironment(a.P.Home, a.S.CodexHome, nil)
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = output
 		cmd.Stderr = errout

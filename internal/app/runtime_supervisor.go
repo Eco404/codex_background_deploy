@@ -121,25 +121,35 @@ func runtimeWait(ctx context.Context, d time.Duration) error {
 	}
 }
 func (a *App) Start(ctx context.Context) error {
+	attemptedAt := time.Now().UTC()
 	control, err := a.readRuntimeControl()
 	if err != nil {
+		a.recordRuntimeStartupFailure("", "control_unavailable", err)
 		return err
 	}
 	if !runtimeMayLaunch(control) {
 		return fmt.Errorf("后台状态为 %s（%s），需显式启动或恢复维护", control.Status, control.Mode)
 	}
 	if len([]byte(a.P.Socket)) > 107 {
-		return errors.New("app-server Unix socket path exceeds Linux 107-byte limit; choose a shorter HOME/runtime path")
+		err := errors.New("app-server Unix socket path exceeds Linux 107-byte limit; choose a shorter HOME/runtime path")
+		a.recordRuntimeStartupFailure(control.Generation, "socket_path_too_long", err)
+		return err
 	}
 	if a.S.Backend == "systemd" {
 		if _, socketErr := os.Lstat(a.P.Socket); socketErr == nil {
 			if _, activeErr := a.Run(ctx, "systemctl", "--user", "is-active", "--quiet", "codex-bg.service"); activeErr != nil {
 				if _, proofErr := a.readRuntimeSocketOwnership(); proofErr != nil {
-					return errors.New("socket exists without recovery evidence; refusing to start")
+					err := runtimeStartupCause("socket_evidence_unavailable", errors.New("socket exists without recovery evidence; refusing to start"))
+					a.recordRuntimeStartupFailure(control.Generation, "socket_recovery_failed", err)
+					return err
 				}
 			}
 		}
 		if _, err := a.Run(ctx, "systemctl", "--user", "start", "codex-bg.service"); err != nil {
+			if startupErr := a.runtimeStartupAttemptFailure(control.Generation, attemptedAt); startupErr != nil {
+				return startupErr
+			}
+			a.recordRuntimeStartupFailure(control.Generation, "service_start_failed", err)
 			return err
 		}
 	} else {
@@ -155,14 +165,20 @@ func (a *App) Start(ctx context.Context) error {
 			// evidence before cleanup. The launcher cannot safely do either.
 			if _, socketErr := os.Lstat(a.P.Socket); socketErr == nil {
 				if _, proofErr := a.readRuntimeSocketOwnership(); proofErr != nil {
-					return errors.New("socket exists without recovery evidence; refusing to start")
+					err := runtimeStartupCause("socket_evidence_unavailable", errors.New("socket exists without recovery evidence; refusing to start"))
+					a.recordRuntimeStartupFailure(control.Generation, "socket_recovery_failed", err)
+					return err
 				}
 			}
 			cmd := exec.Command(a.P.Binary(), "--home", a.P.Home, "--runtime", a.P.Runtime, "serve")
+			if err := a.prepareRuntimeEnvironment(); err != nil {
+				a.recordRuntimeStartupFailure(control.Generation, "run_directory_unavailable", err)
+				return err
+			}
 			// The installer directory is disposable. Detached processes must not
 			// retain it as their working directory or advertise it through PWD.
 			cmd.Dir = a.P.Home
-			cmd.Env = append(runtimeEnv(a.P.Home, a.S.CodexHome), "PWD="+cmd.Dir)
+			cmd.Env = a.serviceEnvironment(a.P.Home, a.S.CodexHome, map[string]string{"PWD": cmd.Dir})
 			cmd.Stdin = nil
 			// The launcher exits immediately; never pipe a detached process back
 			// into Go copier goroutines owned by this short-lived launcher.
@@ -170,6 +186,7 @@ func (a *App) Start(ctx context.Context) error {
 			cmd.Stderr = nil
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			if err := cmd.Start(); err != nil {
+				a.recordRuntimeStartupFailure(control.Generation, "supervisor_exec_failed", err)
 				return err
 			}
 			go func() { _ = cmd.Wait() }()
@@ -198,7 +215,13 @@ func (a *App) Start(ctx context.Context) error {
 		if current.Generation != control.Generation {
 			return errRuntimeSuperseded
 		}
-		if current.Desired != "running" || current.Status == "failed" || current.Status == "exhausted" {
+		if current.Desired != "running" {
+			return fmt.Errorf("后台启动停止：%s；请检查状态与日志", current.Status)
+		}
+		if startupErr := a.runtimeStartupAttemptFailure(control.Generation, attemptedAt); startupErr != nil {
+			return startupErr
+		}
+		if current.Status == "failed" || current.Status == "exhausted" {
 			return fmt.Errorf("后台启动停止：%s；请检查状态与日志", current.Status)
 		}
 		if current.Status == "running" && current.Child != nil && a.Health(healthCtx) == nil {
@@ -293,13 +316,26 @@ func runtimeStopChild(cmd *exec.Cmd, done <-chan error) {
 	// reused while those descendants exist. SIGKILL completes bounded cleanup.
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
-func (a *App) Serve(ctx context.Context) error {
+func (a *App) Serve(ctx context.Context) (serveErr error) {
+	service := *a
+	a = &service
+	a.RuntimeProcess = true
+	stage, generation := "state_unavailable", ""
+	var supervisorLock *os.File
+	defer func() {
+		a.recordRuntimeStartupFailure(generation, stage, serveErr)
+		if supervisorLock != nil {
+			runtimeUnlock(supervisorLock)
+		}
+	}()
 	if _, err := os.Stat(a.P.StateFile()); err != nil {
 		return errors.New("runtime state is unavailable")
 	}
+	stage = "run_directory_unavailable"
 	if err := os.MkdirAll(filepath.Join(a.P.Runtime, "run"), 0700); err != nil {
 		return err
 	}
+	stage = "supervisor_lock_unavailable"
 	lock, err := runtimeLock(filepath.Join(a.P.Runtime, "run", "supervisor.lock"))
 	if errors.Is(err, unix.EWOULDBLOCK) {
 		return nil
@@ -307,33 +343,40 @@ func (a *App) Serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer runtimeUnlock(lock)
+	supervisorLock = lock
+	stage = "socket_path_too_long"
 	if len([]byte(a.P.Socket)) > 107 {
 		return errors.New("Unix socket path exceeds 107 bytes")
 	}
+	stage = "control_unavailable"
 	control, err := a.readRuntimeControl()
 	if err != nil {
 		return err
 	}
+	generation = control.Generation
 	if !runtimeMayLaunch(control) {
 		a.runtimeControlStatus(control, 0, "")
 		return nil
 	}
+	stage = "socket_recovery_failed"
 	if err = a.recoverRuntimeSocketLocked(control.Generation); err != nil {
 		a.runtimeStatus("socket-recovery", map[string]any{"ok": false, "code": "ownership_unavailable"})
 		return err
 	}
 
+	stage = "process_identity_unavailable"
 	started, err := runtimeProcessStart(os.Getpid())
 	if err != nil {
 		return err
 	}
+	stage = "boot_identity_unavailable"
 	bootID, err := runtimeBootID()
 	if err != nil {
 		return err
 	}
 	record := runtimePID{PID: os.Getpid(), Start: started, UID: os.Getuid(), Binary: a.P.Binary(), Runtime: a.P.Runtime, BootID: bootID}
 	data, _ := json.Marshal(record)
+	stage = "supervisor_record_unavailable"
 	if err = os.WriteFile(a.runtimePIDFile(), data, 0600); err != nil {
 		return err
 	}
@@ -346,6 +389,7 @@ func (a *App) Serve(ctx context.Context) error {
 	watchApp := *a
 	go func() { defer watcherWG.Done(); _ = watchApp.Reload(); watchApp.runtimeWatch(runCtx) }()
 	defer func() { cancel(); watcherWG.Wait() }()
+	stage = "supervision_failed"
 	return a.superviseCodex(ctx, codexPath, codexHome, runtimeHome, defaultRuntimeRestartPolicy())
 }
 

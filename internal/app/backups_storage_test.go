@@ -5,186 +5,79 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestRequiredBackupSurvivesInstallerRemovalAndDetach(t *testing.T) {
+func TestConfigBackupsAlwaysStayInInstallerDirectory(t *testing.T) {
 	a := engineApp(t)
-	if err := os.MkdirAll(a.P.Installer, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.ensureArtifacts(); err != nil {
-		t.Fatal(err)
-	}
-	ex := engineExtension(t, a)
-	if err := a.Attach(context.Background(), ex); err != nil {
-		t.Fatal(err)
-	}
-	id := a.S.Bindings[0].BackupID
-	b, err := a.ReadBackup(id)
-	if err != nil || !Within(filepath.Join(a.P.Runtime, "maintenance"), b.DataPath) {
-		t.Fatalf("required backup is not installed: %+v %v", b, err)
-	}
-	if err = os.RemoveAll(a.P.Installer); err != nil {
-		t.Fatal(err)
-	}
-	if err = a.VerifyBackup(id); err != nil {
-		t.Fatal(err)
-	}
-	if err = a.DetachRoot(context.Background(), ex.Root); err != nil {
-		t.Fatal(err)
-	}
-	if err = a.archiveUnusedBackups(); err != nil {
-		t.Fatal(err)
-	}
-	if engineRead(t, ex.Entry) != "original-v1" {
-		t.Fatal("original not restored")
-	}
-	if _, err = os.Stat(a.P.Installer); !os.IsNotExist(err) {
-		t.Fatal("detaching recreated optional installer directory")
-	}
-	b, err = a.ReadBackup(id)
-	if err != nil || !b.Deleted {
-		t.Fatalf("unavailable historical archive claims available: %+v %v", b, err)
-	}
-}
-
-func TestReleasedBackupArchivesAfterReferencesAreRemoved(t *testing.T) {
-	a := engineApp(t)
-	if err := os.MkdirAll(a.P.Installer, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.ensureArtifacts(); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(a.P.Home, "original")
+	path := filepath.Join(a.P.Home, "component-config")
 	engineFile(t, path, "original")
-	b, err := a.BackupFile(path, "test", "binding:123")
+	b, err := a.BackupFile(path, "component-config", "component:test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.S.Bindings = []Binding{{ID: "123", Entry: path, BackupID: b.ID}}
-	b.Ref = ""
-	if err = a.SaveBackup(b); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := a.ReadBackup(b.ID); err != nil || got.DataPath != backupContent(a.maintenanceRoot(), b.ID) {
-		t.Fatalf("state reference released too early: %+v %v", got, err)
-	}
-	a.S.Bindings = nil
-	b.Ref = ""
-	if err = a.SaveBackup(b); err != nil {
-		t.Fatal(err)
-	}
-	if err = a.archiveUnusedBackups(); err != nil {
-		t.Fatal(err)
-	}
-	got, err := a.ReadBackup(b.ID)
-	if err != nil || got.DataPath != backupContent(a.P.Data, b.ID) || got.Deleted {
-		t.Fatalf("history not archived: %+v %v", got, err)
-	}
-	if _, err = os.Stat(b.DataPath); !os.IsNotExist(err) {
-		t.Fatal("released required copy remains")
-	}
-	if err = os.RemoveAll(a.P.Data); err != nil {
-		t.Fatal(err)
-	}
-	items, err := a.Backups()
-	if err != nil || len(items) != 1 || !items[0].Deleted {
-		t.Fatalf("lost historical backup not reported: %+v %v", items, err)
+	a.S.Components["test"] = &Component{Backups: []string{b.ID}}
+	for _, released := range []bool{false, true} {
+		if released {
+			delete(a.S.Components, "test")
+			b.Ref = ""
+			if err := a.SaveBackup(b); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.archiveUnusedBackups(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := a.ReadBackup(b.ID)
+		if err != nil || got.DataPath != backupContent(a.P.Data, b.ID) {
+			t.Fatalf("wrong backup location (released %v): %+v %v", released, got, err)
+		}
+		if _, err := os.Stat(backupMetadata(a.P.Data, b.ID)); err != nil {
+			t.Fatal("metadata is not next to content:", err)
+		}
+		if _, err := os.Stat(filepath.Join(a.P.Runtime, "maintenance", "backups")); !os.IsNotExist(err) {
+			t.Fatal("installer backup leaked into runtime data")
+		}
 	}
 }
 
-func TestActiveTransactionKeepsOriginalsUntilCompletion(t *testing.T) {
+func TestActiveTransactionProtectsInstallerBackupUntilCompletion(t *testing.T) {
 	a := engineApp(t)
-	if err := os.MkdirAll(a.P.Installer, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.ensureArtifacts(); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(a.P.Home, "original")
 	engineFile(t, path, "original")
-	b, err := a.BackupFile(path, "transaction", "123")
+	b, err := a.BackupFile(path, "transaction", "rollback:123")
 	if err != nil {
 		t.Fatal(err)
 	}
 	tx := Transaction{ID: "123", Resources: []TxResource{{Path: path, BackupID: b.ID}}}
 	raw, _ := json.Marshal(tx)
-	active := filepath.Join(a.maintenanceRoot(), "transactions", "active.json")
-	engineFile(t, active, string(raw))
-	b.Ref = "rollback:123"
-	if err = a.SaveBackup(b); err != nil {
+	engineFile(t, a.transactionFile(), string(raw))
+	if err = a.DeleteBackup(b.ID, false); err == nil {
+		t.Fatal("active transaction backup deleted without force")
+	}
+	if err = a.VerifyBackup(b.ID); err != nil {
 		t.Fatal(err)
 	}
-	got, err := a.ReadBackup(b.ID)
-	if err != nil || got.DataPath != backupContent(a.maintenanceRoot(), b.ID) {
-		t.Fatalf("unfinished operation lost original: %+v %v", got, err)
-	}
-	if err = os.Remove(active); err != nil {
+	if err = os.Remove(a.transactionFile()); err != nil {
 		t.Fatal(err)
 	}
-	if err = a.archiveUnusedBackups(); err != nil {
-		t.Fatal(err)
-	}
-	got, err = a.ReadBackup(b.ID)
-	if err != nil || got.DataPath != backupContent(a.P.Data, b.ID) {
-		t.Fatalf("completed rollback backup not optional: %+v %v", got, err)
+	if err = a.DeleteBackup(b.ID, false); err != nil {
+		t.Fatal("completed transaction keeps protecting ordinary history:", err)
 	}
 }
 
-func TestRelinkAllowsFreshInstallerAndPreservesRequiredOriginal(t *testing.T) {
+func TestRelinkMovedBackupsRestoresConfigAndHonorsDeletion(t *testing.T) {
 	a := engineApp(t)
-	ex := engineExtension(t, a)
-	if err := a.Attach(context.Background(), ex); err != nil {
-		t.Fatal(err)
-	}
-	id := a.S.Bindings[0].BackupID
-	before, err := a.ReadBackup(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.RemoveAll(a.P.Installer); err != nil {
-		t.Fatal(err)
-	}
-	newInstaller := filepath.Join(a.P.Home, "new-installer")
-	if err = os.MkdirAll(newInstaller, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err = a.DataAction(context.Background(), "relink", newInstaller); err != nil {
-		t.Fatal(err)
-	}
-	if a.P.Data != filepath.Join(newInstaller, "installer-data") {
-		t.Fatal("new optional directory not registered")
-	}
-	after, err := a.ReadBackup(id)
-	if err != nil || after.DataPath != before.DataPath || after.Deleted {
-		t.Fatalf("relink moved required original: %+v %v", after, err)
-	}
-	if err = a.VerifyBackup(id); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRelinkValidatesMovedArchivesAndDoesNotReviveDeletedBackup(t *testing.T) {
-	a := engineApp(t)
-	if err := os.MkdirAll(a.P.Installer, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.ensureArtifacts(); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(a.P.Home, "original")
 	engineFile(t, path, "original")
-	available, err := a.BackupFile(path, "test", "")
+	available, err := a.BackupFile(path, "component-config", "component:test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	deleted, err := a.BackupFile(path, "other", "")
+	a.S.Components["test"] = &Component{Backups: []string{available.ID}}
+	deleted, err := a.BackupFile(path, "history", "")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err = a.archiveUnusedBackups(); err != nil {
 		t.Fatal(err)
 	}
 	if err = a.DeleteBackup(deleted.ID, false); err != nil {
@@ -194,16 +87,19 @@ func TestRelinkValidatesMovedArchivesAndDoesNotReviveDeletedBackup(t *testing.T)
 	if err = os.Rename(a.P.Installer, newInstaller); err != nil {
 		t.Fatal(err)
 	}
-	// Even a matching copy does not undo an explicit deletion record.
 	engineFile(t, backupContent(filepath.Join(newInstaller, "installer-data"), deleted.ID), "original")
+	engineFile(t, path, "changed")
 	if err = a.Save(); err != nil {
 		t.Fatal(err)
 	}
 	if err = a.DataAction(context.Background(), "relink", newInstaller); err != nil {
 		t.Fatal(err)
 	}
-	if err = a.VerifyBackup(available.ID); err != nil {
+	if err = a.RestoreBackup(available.ID); err != nil {
 		t.Fatal(err)
+	}
+	if engineRead(t, path) != "original" {
+		t.Fatal("relinked backup did not restore config")
 	}
 	if err = a.VerifyBackup(deleted.ID); err == nil {
 		t.Fatal("explicitly deleted archive revived")
@@ -215,9 +111,9 @@ func TestReadBackupRejectsNoncanonicalContentPath(t *testing.T) {
 	if err := a.EnsureData(); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{filepath.Join(a.P.Home, "secret"), filepath.Join(a.maintenanceRoot(), "backups", "abc", "other"), backupContent(a.P.Data, "def")} {
+	for _, path := range []string{filepath.Join(a.P.Home, "secret"), filepath.Join(a.P.Data, "backups", "abc", "other"), backupContent(a.P.Data, "def"), backupContent(filepath.Join(a.P.Runtime, "maintenance"), "abc")} {
 		b := Backup{ID: "abc", DataPath: path}
-		if err := writeBackupMetadata(a.maintenanceRoot(), b); err != nil {
+		if err := writeBackupMetadata(a.P.Data, b); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := a.ReadBackup(b.ID); err == nil {
@@ -228,9 +124,6 @@ func TestReadBackupRejectsNoncanonicalContentPath(t *testing.T) {
 
 func TestDataCleanPreservesRunningPathsAndWorksWithoutArtifacts(t *testing.T) {
 	a := engineApp(t)
-	if err := os.MkdirAll(a.P.Installer, 0700); err != nil {
-		t.Fatal(err)
-	}
 	if err := a.ensureArtifacts(); err != nil {
 		t.Fatal(err)
 	}
@@ -262,182 +155,126 @@ func TestDataCleanPreservesRunningPathsAndWorksWithoutArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(a.P.Data); !os.IsNotExist(err) {
-		t.Fatal("cleanup recreated missing optional data")
+		t.Fatal("cleanup recreated missing installer data")
 	}
 }
 
-func TestUnavailableOptionalArchiveDoesNotBlockNewRequiredBackup(t *testing.T) {
+func TestUnavailableInstallerBlocksBackupWithoutRuntimeFallback(t *testing.T) {
 	a := engineApp(t)
-	if err := os.MkdirAll(a.P.Installer, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.ensureArtifacts(); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(a.P.Home, "original")
 	engineFile(t, path, "original")
-	history, err := a.BackupFile(path, "history", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = a.archiveUnusedBackups(); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.RemoveAll(a.P.Data); err != nil {
-		t.Fatal(err)
-	}
-	// An inaccessible/malformed optional directory must not make Backups fail.
 	engineFile(t, a.P.Data, "not a directory")
-	b, err := a.ReadBackup(history.ID)
-	if err != nil || !b.Deleted {
-		t.Fatalf("unavailable history blocks inspection: %+v %v", b, err)
+	if _, err := a.BackupFile(path, "component-config", "component:test"); err == nil {
+		t.Fatal("backup accepted unavailable installer data")
 	}
-	required, err := a.BackupFile(path, "extension-original", "binding:123")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = a.VerifyBackup(required.ID); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(a.P.Runtime, "maintenance", "backups")); !os.IsNotExist(err) {
+		t.Fatal("backup silently fell back to runtime directory")
 	}
 }
 
-func TestRequiredCopyPromotedBeforeRollbackSurvivesArchiveDeletion(t *testing.T) {
+func TestServiceCannotCreateInstallerBackups(t *testing.T) {
 	a := engineApp(t)
-	if err := os.MkdirAll(a.P.Installer, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.ensureArtifacts(); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(a.P.Home, "original")
-	engineFile(t, path, "before-update")
-	b, err := a.BackupFile(path, "transaction", "rollback:123")
-	if err != nil {
+	engineFile(t, path, "original")
+	if err := os.RemoveAll(a.P.Installer); err != nil {
 		t.Fatal(err)
 	}
-	if err = a.archiveUnusedBackups(); err != nil {
-		t.Fatal(err)
+	a.RuntimeProcess = true
+	if _, err := a.BackupFile(path, "component-config", "component:test"); err == nil {
+		t.Fatal("service created an installer backup")
 	}
-	b, err = a.ReadBackup(b.ID)
-	if err != nil || b.DataPath != backupContent(a.P.Data, b.ID) {
-		t.Fatalf("rollback history was not archived: %+v %v", b, err)
+	if _, err := os.Stat(a.P.Installer); !os.IsNotExist(err) {
+		t.Fatal("service recreated installer directory")
 	}
-	tx := Transaction{ID: "123", Resources: []TxResource{{Path: path, BackupID: b.ID}}}
-	raw, _ := json.Marshal(tx)
-	engineFile(t, filepath.Join(a.maintenanceRoot(), "transactions", "active.json"), string(raw))
-	if err = a.SaveBackup(b); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.RemoveAll(a.P.Installer); err != nil {
-		t.Fatal(err)
-	}
-	if err = a.VerifyBackup(b.ID); err != nil {
-		t.Fatalf("active rollback still depends on optional history: %v", err)
+	if _, err := os.Stat(a.P.Runtime); !os.IsNotExist(err) {
+		t.Fatal("rejected backup created runtime files")
 	}
 }
 
-func TestBackupFileReusePromotesHistoricalContent(t *testing.T) {
+func TestBackupReuseKeepsContentAndIndexInInstaller(t *testing.T) {
 	a := engineApp(t)
-	if err := os.MkdirAll(a.P.Installer, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.ensureArtifacts(); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(a.P.Home, "entry")
+	path := filepath.Join(a.P.Home, "config")
 	engineFile(t, path, "same")
-	b, err := a.BackupFile(path, "extension-original", "binding:reuse")
+	b, err := a.BackupFile(path, "component-config", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Release the original to history, then request the same backup again.
-	a.S.Bindings = nil
-	b.Ref = ""
-	if err = a.SaveBackup(b); err != nil {
-		t.Fatal(err)
-	}
-	if err = a.archiveUnusedBackups(); err != nil {
-		t.Fatal(err)
-	}
-	old, err := a.ReadBackup(b.ID)
-	if err != nil || old.DataPath != backupContent(a.P.Data, b.ID) {
-		t.Fatalf("not archived: %+v %v", old, err)
-	}
-	reused, err := a.BackupFile(path, "extension-original", "binding:reuse")
+	reused, err := a.BackupFile(path, "component-config", "component:test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reused.ID != b.ID || reused.Ref != "binding:reuse" {
-		t.Fatalf("history was not reused with the new reference: %+v", reused)
-	}
-	if reused.DataPath != backupContent(a.maintenanceRoot(), reused.ID) {
-		t.Fatalf("reused optional path: %+v", reused)
-	}
-	if err = os.RemoveAll(a.P.Installer); err != nil {
-		t.Fatal(err)
+	if reused.ID != b.ID || reused.Ref != "component:test" || reused.DataPath != b.DataPath {
+		t.Fatalf("history was not reused in place: %+v", reused)
 	}
 	if err = a.VerifyBackup(reused.ID); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestRollbackPreflightPromotesAllAndRefusesMissingBeforeMutation(t *testing.T) {
-	a := engineApp(t)
-	if err := os.MkdirAll(a.P.Installer, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.ensureArtifacts(); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(a.P.Home, "entry")
-	engineFile(t, path, "before")
-	b, err := a.BackupFile(path, "transaction", "rollback:tx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = a.archiveUnusedBackups(); err != nil {
-		t.Fatal(err)
-	}
-	tx := &Transaction{ID: "tx", Resources: []TxResource{{Path: path, BackupID: b.ID}}}
-	if err = a.preflightRollbackBackups(tx); err != nil {
-		t.Fatal(err)
-	}
-	promoted, err := a.ReadBackup(b.ID)
-	if err != nil || promoted.DataPath != backupContent(a.maintenanceRoot(), b.ID) {
-		t.Fatalf("not promoted: %+v %v", promoted, err)
-	}
-	missing := *tx
-	missing.Resources = append([]TxResource{{Path: filepath.Join(a.P.Home, "missing"), BackupID: "deadbeef"}}, missing.Resources...)
-	if err = a.preflightRollbackBackups(&missing); err == nil {
-		t.Fatal("missing rollback backup accepted")
-	}
-	if a.hasPending() {
-		t.Fatal("preflight created transaction")
+	items, err := a.Backups()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("reusing backup duplicated metadata: %+v %v", items, err)
 	}
 }
 
-func TestRollbackPreflightRejectsCorruptInstalledOriginalAndCurrentBinding(t *testing.T) {
-	for _, scenario := range []string{"corrupt-installed", "missing-current-binding"} {
-		t.Run(scenario, func(t *testing.T) {
+func TestRollbackRefusesUnavailableRecoveryBeforeChangingRuntimeIntent(t *testing.T) {
+	for _, failure := range []string{"missing", "corrupt", "modified-wrapper"} {
+		t.Run(failure, func(t *testing.T) {
 			a := engineApp(t)
-			path := filepath.Join(a.P.Home, "entry")
+			path := filepath.Join(a.P.Home, "config")
 			engineFile(t, path, "before")
-			b, err := a.BackupFile(path, "transaction", "rollback:tx")
+			b, err := a.BackupFile(path, "transaction", "rollback:abc")
 			if err != nil {
 				t.Fatal(err)
 			}
-			tx := &Transaction{ID: "tx", Resources: []TxResource{{Path: path, BackupID: b.ID}}}
-			if scenario == "corrupt-installed" {
+			tx := Transaction{ID: "abc", Action: "update", Previous: a.S, Resources: []TxResource{{Path: path, BackupID: b.ID}}}
+			switch failure {
+			case "missing":
+				if err = os.RemoveAll(filepath.Dir(b.DataPath)); err != nil {
+					t.Fatal(err)
+				}
+			case "corrupt":
 				engineFile(t, b.DataPath, "corrupt")
-			} else {
-				a.S.Bindings = []Binding{{ID: "new", Entry: filepath.Join(a.P.Home, "other-entry"), BackupID: "deadbeef"}}
+			case "modified-wrapper":
+				ex := engineExtension(t, a)
+				if err = a.Attach(context.Background(), ex); err != nil {
+					t.Fatal(err)
+				}
+				engineFile(t, ex.Entry, engineRead(t, ex.Entry)+"\n# external change")
 			}
-			if err = a.preflightRollbackBackups(tx); err == nil {
-				t.Fatal("invalid recovery set accepted")
+			engineFile(t, path, "current")
+			if err = a.Save(); err != nil {
+				t.Fatal(err)
 			}
-			if a.hasPending() {
-				t.Fatal("preflight changed transaction state")
+			if _, err = a.setRuntimeIntent("running", "normal", "", false); err != nil {
+				t.Fatal(err)
+			}
+			control := engineRead(t, a.runtimeControlFile())
+			raw, _ := json.Marshal(tx)
+			engineFile(t, filepath.Join(a.P.Data, "history", "abc.json"), string(raw))
+			err = a.Rollback(context.Background(), "abc", true)
+			if err == nil || !(strings.Contains(err.Error(), "回退所需备份") || strings.Contains(err.Error(), "入口有外部改动")) {
+				t.Fatalf("unexpected rollback result: %v", err)
+			}
+			if a.hasPending() || engineRead(t, a.runtimeControlFile()) != control || engineRead(t, path) != "current" {
+				t.Fatal("rejected rollback changed runtime intent, transaction or target")
 			}
 		})
+	}
+}
+
+func TestRollbackPreflightAcceptsBindingsWithoutOriginalBackups(t *testing.T) {
+	a := engineApp(t)
+	ex := engineExtension(t, a)
+	if err := a.Attach(context.Background(), ex); err != nil {
+		t.Fatal(err)
+	}
+	tx := Transaction{ID: "abc"}
+	if err := a.preflightRollbackBackups(&tx); err != nil {
+		t.Fatalf("safe wrapper deletion incorrectly required original backup: %v", err)
+	}
+	if err := a.restoreBinding(a.S.Bindings[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ex.Entry); !os.IsNotExist(err) {
+		t.Fatal("rollback did not remove its exact wrapper")
 	}
 }

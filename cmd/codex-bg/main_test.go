@@ -6,7 +6,50 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"codex-bg/internal/app"
 )
+
+func TestOnlyDefaultInstallerStartupPreparesRecordedArchiveDirectory(t *testing.T) {
+	for _, args := range [][]string{nil, {"help"}, {"status"}, {"doctor"}, {"logs"}, {"proxy-config", "show"}, {"backup", "list"}, {"data", "status"}, {"install", "--dry-run"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			root := t.TempDir()
+			home, installer, runtimeDir := filepath.Join(root, "home"), filepath.Join(root, "bound-installer"), filepath.Join(root, "runtime")
+			a, err := app.New(home, installer, runtimeDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Save(); err != nil {
+				t.Fatal(err)
+			}
+			stdin, err := os.Open(os.DevNull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldStdin := os.Stdin
+			os.Stdin = stdin
+			defer func() { os.Stdin = oldStdin; stdin.Close() }()
+			// Cancel discovery to keep this routing test independent of software
+			// installed on the test host. Preparation precedes the status scan.
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			cli := []string{"--home", home, "--installer-dir", filepath.Join(root, "other-installer"), "--runtime", runtimeDir}
+			_ = run(ctx, append(cli, args...))
+			_, err = os.Stat(filepath.Join(installer, "installer-data"))
+			if len(args) == 0 && err != nil {
+				t.Fatalf("default installer startup did not recreate saved directory: %v", err)
+			}
+			if len(args) > 0 && !os.IsNotExist(err) {
+				t.Fatalf("explicit command recreated disposable archive: %v", err)
+			}
+			for _, path := range []string{filepath.Join(root, "other-installer"), filepath.Join(runtimeDir, "maintenance")} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("startup created unrelated or missing necessary data: %s, %v", path, err)
+				}
+			}
+		})
+	}
+}
 
 func TestRemovedExtensionInstallerRejectsLegacyCommandsWithoutWrites(t *testing.T) {
 	for _, args := range [][]string{
@@ -128,5 +171,78 @@ func TestComponentCapabilitiesDoesNotInitializeRuntime(t *testing.T) {
 	entries, err := os.ReadDir(home)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("capability query created installation files: %v %v", entries, err)
+	}
+}
+
+func TestCodexProxyCapabilityDoesNotInitializeRuntime(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := run(context.Background(), []string{"codex-proxy-capabilities"}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("proxy capability query wrote files: %v %v", entries, err)
+	}
+}
+
+func TestCodexProxyFlagsRejectWrongScopeAndUnsafeInput(t *testing.T) {
+	for _, args := range [][]string{
+		{"serve", "--codex-proxy", "http://127.0.0.1:7890"},
+		{"component", "install", "node", "--ide-settings", "/data/settings.json"},
+		{"proxy-config", "show", "--codex-proxy", "http://127.0.0.1:7890"},
+		{"proxy-config", "restore", "--ide-settings", "/data/settings.json"},
+		{"install", "--ide-settings", "/data/settings.json"},
+		{"install", "--codex-proxy", "http://proxy:7890\nOTHER=value"},
+		{"install", "--codex-proxy", "socks5://proxy:7890"},
+		{"proxy-config", "set", "--codex-proxy", ""},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			root := t.TempDir()
+			base := []string{"--home", filepath.Join(root, "h"), "--installer-dir", filepath.Join(root, "i"), "--runtime", filepath.Join(root, "r")}
+			if err := run(context.Background(), append(base, args...)); err == nil {
+				t.Fatal("invalid proxy arguments were accepted")
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("invalid proxy flags changed filesystem: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestCodexProxyPreviewAndUnconfirmedSetAreReadOnly(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "h")
+	settings := filepath.Join(home, ".config/Code/User/settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0700); err != nil {
+		t.Fatal(err)
+	}
+	original := "{ // user configuration\n \"editor.fontSize\": 16,\n}\n"
+	if err := os.WriteFile(settings, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--home", home, "--installer-dir", filepath.Join(root, "i"), "--runtime", filepath.Join(root, "r"), "proxy-config", "set", "--codex-proxy", "http://127.0.0.1:7890", "--ide-settings", settings}
+	if err := run(context.Background(), append(append([]string{}, base...), "--dry-run")); err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = stdin
+	defer func() { os.Stdin = oldStdin; stdin.Close() }()
+	if err := run(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(settings)
+	if string(data) != original {
+		t.Fatal("preview or missing confirmation modified settings")
+	}
+	for _, path := range []string{filepath.Join(home, ".codex/.env"), filepath.Join(root, "r"), filepath.Join(root, "i")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("preview created %s", path)
+		}
 	}
 }

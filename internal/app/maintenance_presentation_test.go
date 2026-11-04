@@ -13,7 +13,7 @@ func TestUIAbsentInstallerDoesNotDisableCoreMaintenance(t *testing.T) {
 	root := t.TempDir()
 	a := &App{
 		P: Paths{Runtime: filepath.Join(root, "runtime"), Data: filepath.Join(root, "deleted-installer", "installer-data")},
-		S: State{Installed: true, MaintenanceVersion: 2, Backend: "container"},
+		S: State{Installed: true, MaintenanceVersion: 3, Backend: "container"},
 	}
 	m := &uiModel{app: a, inventory: Inventory{ServiceState: "stopped"}}
 	if block := m.coreBlock(); block != "" {
@@ -31,7 +31,7 @@ func TestUIAbsentInstallerDoesNotDisableCoreMaintenance(t *testing.T) {
 	}
 	m.filesMenu()
 	for _, item := range m.items {
-		if item.label == "重新关联日志与历史目录" && item.disabled != "" {
+		if item.label == "重新关联安装器资料目录" && item.disabled != "" {
 			t.Fatalf("relink is disabled: %s", item.disabled)
 		}
 	}
@@ -44,23 +44,20 @@ func TestUILayoutAndNecessaryRecoveryWarningsAreDistinct(t *testing.T) {
 	root := t.TempDir()
 	a := &App{
 		P: Paths{Runtime: filepath.Join(root, "runtime"), Data: filepath.Join(root, "missing-installer", "installer-data")},
-		S: State{Installed: true, MaintenanceVersion: 2},
-	}
-	if err := os.MkdirAll(a.maintenanceRoot(), 0700); err != nil {
-		t.Fatal(err)
+		S: State{Installed: true, MaintenanceVersion: 3},
 	}
 	warnings := strings.Join(a.maintenanceWarnings(), "\n")
-	if !strings.Contains(warnings, "不影响后台运行及扩展自动接管") || strings.Contains(warnings, "必要恢复材料缺失") {
+	if !strings.Contains(warnings, "后台运行、日志和插件自动接管不受影响") || strings.Contains(warnings, "安装器恢复材料缺失") {
 		t.Fatalf("archive loss incorrectly reported as runtime loss: %s", warnings)
 	}
-	a.S.Bindings = []Binding{{BackupID: "a1"}}
+	a.S.Components = map[string]*Component{"branding": {Backups: []string{"a1"}}}
 	warnings = strings.Join(a.maintenanceWarnings(), "\n")
-	if !strings.Contains(warnings, "必要恢复材料缺失") {
+	if !strings.Contains(warnings, "安装器恢复材料缺失") {
 		t.Fatalf("necessary original loss was hidden: %s", warnings)
 	}
 	a.S.MaintenanceVersion = 0
 	warnings = strings.Join(a.maintenanceWarnings(), "\n")
-	if !strings.Contains(warnings, "旧程序解除接管并卸载后重新安装") || strings.Contains(warnings, "不影响后台运行及扩展自动接管") {
+	if !strings.Contains(warnings, "旧程序解除接管并卸载后重新安装") || strings.Contains(warnings, "后台运行、日志和插件自动接管不受影响") {
 		t.Fatalf("old layout incorrectly promised installer independence: %s", warnings)
 	}
 	if a.legacyLayoutBlock() == "" {

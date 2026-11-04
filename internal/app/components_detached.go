@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -46,7 +45,7 @@ func (a *App) waitCodexAppReady(ctx context.Context, c *Component, port int) err
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return errors.New("CodexApp HTTP readiness timeout; inspect installer-data/logs/codexapp.log")
+	return fmt.Errorf("CodexApp HTTP readiness timeout; inspect %s", filepath.Join(a.P.Runtime, "logs", "codexapp.log"))
 }
 func (a *App) launchCodexAppDetached(ctx context.Context, c *Component, port int) error {
 	if err := a.prepareComponentRuntime(); err != nil {
@@ -176,7 +175,7 @@ func (a *App) superviseCodexApp(parent context.Context, c *Component, node strin
 // installed runtime. Long-lived components must remain usable after the
 // optional installer-data directory is removed.
 func (a *App) prepareComponentRuntime() error {
-	return os.MkdirAll(filepath.Join(a.P.Runtime, "run", "tmp"), 0700)
+	return a.prepareRuntimeEnvironment()
 }
 
 // componentRuntimeEnv is deliberately separate from componentEnv. The latter
@@ -184,30 +183,5 @@ func (a *App) prepareComponentRuntime() error {
 // leaking those paths into a detached service would make the service depend on
 // an optional, disposable directory.
 func (a *App) componentRuntimeEnv(extra map[string]string) []string {
-	base := os.Environ()
-	env := make(map[string]string, len(base)+len(extra))
-	for _, item := range base {
-		if k, v, ok := strings.Cut(item, "="); ok {
-			env[k] = v
-		}
-	}
-	for _, k := range []string{"npm_config_cache", "PIP_CACHE_DIR", "CONDA_PKGS_DIRS"} {
-		delete(env, k)
-	}
-	env["HOME"], env["CODEX_HOME"] = a.P.Home, a.S.CodexHome
-	tmp := filepath.Join(a.P.Runtime, "run", "tmp")
-	env["TMPDIR"], env["TMP"], env["TEMP"] = tmp, tmp, tmp
-	for k, v := range extra {
-		env[k] = v
-	}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	result := make([]string, 0, len(keys))
-	for _, k := range keys {
-		result = append(result, k+"="+env[k])
-	}
-	return result
+	return a.serviceEnvironment(a.P.Home, a.S.CodexHome, extra)
 }

@@ -53,46 +53,43 @@ func scanRoot(root string) ([]Extension, error) {
 func (a *App) hookContent(id string) []byte {
 	return []byte("#!/bin/sh\n# " + Marker + "\nexec " + shellQuote(a.P.Binary()) + " --home " + shellQuote(a.P.Home) + " --runtime " + shellQuote(a.P.Runtime) + " proxy --binding " + shellQuote(id) + " -- \"$@\"\n")
 }
+
+// Attach replaces only a stable native entry. Extension packages are public,
+// reinstallable resources, so their original executables are never backed up.
 func (a *App) Attach(ctx context.Context, ex Extension) error {
-	if e := a.EnsureData(); e != nil {
+	if e := checkParents(ex.Entry); e != nil {
 		return e
+	}
+	initial, e := os.Lstat(ex.Entry)
+	if e != nil {
+		return e
+	}
+	if !initial.Mode().IsRegular() || initial.Mode()&0111 == 0 {
+		return fmt.Errorf("入口不是可执行的普通文件: %s", ex.Entry)
 	}
 	h, e := Hash(ex.Entry)
 	if e != nil {
 		return e
 	}
-	initial, e := os.Stat(ex.Entry)
-	if e != nil {
-		return e
-	}
-	for i := range a.S.Bindings {
-		b := &a.S.Bindings[i]
+	index := -1
+	for i, b := range a.S.Bindings {
 		if b.Entry != ex.Entry {
 			continue
 		}
 		if h == b.Hash {
-			return a.VerifyBackup(b.BackupID)
+			return nil
 		}
-		if ex.Hooked || ex.ForeignHook {
-			return fmt.Errorf("入口被其他管理者修改，保留: %s", ex.Entry)
-		}
-		// An extension update replaced the entry. Keep its earlier original as history.
-		old, e := a.ReadBackup(b.BackupID)
-		if e != nil {
-			return e
-		}
-		old.Ref = ""
-		if e = a.SaveBackup(old); e != nil {
-			return e
-		}
-		a.S.Bindings = append(a.S.Bindings[:i], a.S.Bindings[i+1:]...)
+		index = i
 		break
 	}
-	if ex.Hooked {
-		return fmt.Errorf("入口已有标记但缺少所有权记录: %s", ex.Entry)
+	// Scan results can be stale by the time the operation lock is acquired.
+	// Inspect the current file before accepting an update or a new binding.
+	head := readPrefix(ex.Entry, 2048)
+	if strings.Contains(head, Marker) {
+		return fmt.Errorf("入口已有桥接标记但与当前所有权记录不符，保留: %s", ex.Entry)
 	}
-	if ex.ForeignHook {
-		return fmt.Errorf("入口属于其他桥接程序；请先恢复扩展原件: %s", ex.Entry)
+	if bridgeEntry(head) {
+		return fmt.Errorf("入口属于其他桥接程序；请先重新安装 Codex 插件: %s", ex.Entry)
 	}
 	// Extension managers copy large executables asynchronously. Do not replace
 	// a file which is still being installed, even if its directory already exists.
@@ -101,91 +98,113 @@ func (a *App) Attach(ctx context.Context, ex Extension) error {
 		return ctx.Err()
 	case <-time.After(200 * time.Millisecond):
 	}
-	stable, e := os.Stat(ex.Entry)
+	stable, e := os.Lstat(ex.Entry)
 	if e != nil {
 		return e
 	}
-	if initial.Size() != stable.Size() || !initial.ModTime().Equal(stable.ModTime()) {
+	if !stable.Mode().IsRegular() || !os.SameFile(initial, stable) || initial.Size() != stable.Size() || !initial.ModTime().Equal(stable.ModTime()) {
 		return fmt.Errorf("扩展入口仍在变化，稍后重试: %s", ex.Entry)
 	}
-	i, e := os.Stat(ex.Entry)
-	if e != nil {
-		return e
+	if current, e := Hash(ex.Entry); e != nil || current != h {
+		return fmt.Errorf("扩展入口仍在变化，稍后重试: %s", ex.Entry)
 	}
-	if i.Mode()&0111 == 0 {
-		return fmt.Errorf("入口不可执行: %s", ex.Entry)
+	if e := a.EnsureData(); e != nil {
+		return e
 	}
 	id := ID()
-	backup, e := a.BackupFile(ex.Entry, "extension-original", "binding:"+id)
-	if e != nil {
-		return e
-	}
-	if current, e := Hash(ex.Entry); e != nil || current != backup.Hash || current != h {
-		return errors.New("备份期间入口变化，保留原入口并等待重试")
-	}
 	content := a.hookContent(id)
-	binding := Binding{ID: id, Root: ex.Root, Entry: ex.Entry, Version: ex.Version, BackupID: backup.ID, Hash: HashBytes(content)}
-	// Ownership is durable before the target is replaced. Recovery accepts original or wrapper.
-	a.S.Bindings = append(a.S.Bindings, binding)
+	binding := Binding{ID: id, Root: ex.Root, Entry: ex.Entry, Version: ex.Version, Hash: HashBytes(content)}
+	// Persist ownership before replacement. An interrupted operation can safely
+	// retain a native entry or remove only the exact wrapper recorded here.
+	previous := append([]Binding(nil), a.S.Bindings...)
+	if index >= 0 {
+		a.S.Bindings[index] = binding
+	} else {
+		a.S.Bindings = append(a.S.Bindings, binding)
+	}
 	if e = a.Save(); e != nil {
+		a.S.Bindings = previous
 		return e
 	}
-	if e = a.ReplaceBytes(ex.Entry, content, i.Mode().Perm()); e != nil {
+	if current, e := Hash(ex.Entry); e != nil || current != h {
+		return fmt.Errorf("扩展入口仍在变化，稍后重试: %s", ex.Entry)
+	}
+	if e = a.ReplaceBytes(ex.Entry, content, stable.Mode().Perm()); e != nil {
 		return e
 	}
 	a.event("entry_attached", ex.Entry)
 	return nil
 }
-func (a *App) restoreBinding(b Binding) error {
-	backup, e := a.ReadBackup(b.BackupID)
+
+// bindingRemovable identifies our exact wrapper without following symlinks.
+// Missing entries and replacement native executables belong to the extension
+// manager and must be left alone. Modified or foreign wrappers are conflicts.
+func (a *App) bindingRemovable(b Binding) (bool, error) {
+	if e := checkParents(b.Entry); e != nil {
+		return false, e
+	}
+	info, e := os.Lstat(b.Entry)
+	if errors.Is(e, os.ErrNotExist) {
+		return false, nil
+	}
 	if e != nil {
-		return e
+		return false, e
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("入口类型已变化，不能删除: %s", b.Entry)
 	}
 	h, e := Hash(b.Entry)
-	if errors.Is(e, os.ErrNotExist) { // extension manager removed the old version; never resurrect it
-		backup.Ref = ""
-		return a.SaveBackup(backup)
-	}
 	if e != nil {
+		return false, e
+	}
+	if h == b.Hash {
+		return true, nil
+	}
+	head := readPrefix(b.Entry, 2048)
+	if strings.Contains(head, Marker) || bridgeEntry(head) {
+		return false, fmt.Errorf("入口有外部改动或属于其他桥接程序，不能删除: %s", b.Entry)
+	}
+	return false, nil
+}
+
+func (a *App) preflightDetachBinding(b Binding) error {
+	_, err := a.bindingRemovable(b)
+	return err
+}
+
+// restoreBinding releases the binding without a copy of the public extension.
+// Reinstalling the Codex extension restores its native executable afterwards.
+func (a *App) restoreBinding(b Binding) error {
+	remove, e := a.bindingRemovable(b)
+	if e != nil || !remove {
 		return e
 	}
-	if h == backup.Hash {
-		backup.Ref = ""
-		return a.SaveBackup(backup)
+	if e = os.Remove(b.Entry); e != nil && !errors.Is(e, os.ErrNotExist) {
+		return e
 	}
-	if h != b.Hash { // A newer original is external and must remain intact.
-		f, e := os.Open(b.Entry)
-		if e != nil {
-			return e
-		}
-		head := make([]byte, 2048)
-		n, _ := f.Read(head)
-		f.Close()
-		if strings.Contains(string(head[:n]), Marker) {
-			return fmt.Errorf("入口有外部改动，不能覆盖: %s", b.Entry)
-		}
-		backup.Ref = ""
-		return a.SaveBackup(backup)
-	}
-	return a.RestoreBackup(b.BackupID)
+	fmt.Fprintf(a.Out, "已移除本工具的插件启动入口；请重新安装 Codex 插件后继续使用: %s\n", b.Entry)
+	a.event("entry_detached_reinstall_required", b.Entry)
+	return nil
 }
 func (a *App) DetachRoot(ctx context.Context, root string) error {
 	var keep []Binding
-	// Preflight every required original before changing any entry in this scope.
+	// Check the whole scope before removing any wrapper. Never make an existing
+	// external conflict worse by stopping its dependencies or partially detaching.
 	for _, b := range a.S.Bindings {
 		if b.Root != root {
 			continue
 		}
-		if h, e := Hash(b.Entry); e == nil && h == b.Hash {
-			if e = a.VerifyBackup(b.BackupID); e != nil {
-				return fmt.Errorf("无法恢复 %s: %w", b.Entry, e)
-			}
+		if e := a.preflightDetachBinding(b); e != nil {
+			return e
 		}
 	}
 	for _, b := range a.S.Bindings {
 		if b.Root != root {
 			keep = append(keep, b)
 			continue
+		}
+		if e := ctx.Err(); e != nil {
+			return e
 		}
 		if e := a.restoreBinding(b); e != nil {
 			return e
@@ -199,10 +218,7 @@ func (a *App) DetachRoot(ctx context.Context, root string) error {
 		}
 	}
 	a.S.SelectedRoots = roots
-	if err := a.Save(); err != nil {
-		return err
-	}
-	return a.archiveUnusedBackups()
+	return a.Save()
 }
 func (a *App) Reconcile(ctx context.Context) error {
 	unlock, e := a.Lock()
@@ -218,9 +234,6 @@ func (a *App) Reconcile(ctx context.Context) error {
 	}
 	if a.hasPending() {
 		return errors.New("有待恢复事务，暂停入口检查")
-	}
-	if e = a.EnsureData(); e != nil {
-		return e
 	}
 	var issues []string
 	for _, r := range a.S.SelectedRoots {
@@ -244,5 +257,5 @@ func (a *App) Reconcile(ctx context.Context) error {
 	if len(issues) > 0 {
 		return errors.New(strings.Join(issues, "; "))
 	}
-	return a.archiveUnusedBackups()
+	return nil
 }

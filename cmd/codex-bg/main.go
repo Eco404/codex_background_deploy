@@ -49,6 +49,10 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println("codexapp-lifecycle-v1")
 		return nil
 	}
+	if len(args) == 1 && args[0] == "codex-proxy-capabilities" {
+		fmt.Println("codex-proxy-v2")
+		return nil
+	}
 	home, installer, runtimeDir := "", "", ""
 	i := 0
 	for i < len(args) && strings.HasPrefix(args[i], "--") {
@@ -79,7 +83,17 @@ func run(ctx context.Context, args []string) error {
 		return e
 	}
 	if len(args) == 0 {
+		startupNotice, startupErr := a.PrepareInstallerStartup()
+		if startupErr != nil {
+			if startupNotice != "" {
+				startupNotice += "\n"
+			}
+			startupNotice += "目录维护提示：" + startupErr.Error() + "。可继续查看状态或运行诊断。"
+		}
 		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			if startupNotice != "" {
+				fmt.Println(startupNotice)
+			}
 			fmt.Print(a.Status(ctx))
 			return nil
 		}
@@ -88,14 +102,15 @@ func run(ctx context.Context, args []string) error {
 				if !errors.Is(err, os.ErrNotExist) {
 					return app.Inventory{}, err
 				}
-				a.S = app.State{Schema: 1, MaintenanceVersion: 2, Installer: a.P.Installer, CodexHome: filepath.Join(a.P.Home, ".codex"), Components: map[string]*app.Component{}}
+				a.S = app.State{Schema: 1, MaintenanceVersion: 3, Installer: a.P.Installer, CodexHome: filepath.Join(a.P.Home, ".codex"), Components: map[string]*app.Component{}}
 				a.P.Data = filepath.Join(a.P.Installer, "installer-data")
 			}
 			return a.Discover(c)
-		}, Status: a.Status, Install: a.Install, Diagnose: a.Diagnose, Repair: a.Reconcile, Recover: a.Recover, Service: a.Service, Update: a.Update, Rollback: a.Rollback, Uninstall: a.Uninstall, Component: a.ManagedComponent, Backups: a.Backups, BackupAction: a.BackupAction, DataAction: a.DataAction, Logs: a.Logs})
+		}, Status: a.Status, Install: a.Install, Diagnose: a.Diagnose, Repair: a.Reconcile, Recover: a.Recover, Service: a.Service, Update: a.Update, Rollback: a.Rollback, Uninstall: a.Uninstall, Component: a.ManagedComponent, Backups: a.Backups, BackupAction: a.BackupAction, DataAction: a.DataAction, Logs: a.Logs, ConfigureProxy: a.ConfigureCodexProxy, RestoreProxy: a.RestoreCodexProxy}, startupNotice)
 	}
 	command := args[0]
 	args = args[1:]
+	a.RuntimeProcess = command == "autostart" || command == "serve" || command == "component-run" || command == "proxy"
 	for _, arg := range args {
 		if arg == "--no-auto-restart" && command != "install" {
 			return errors.New("--no-auto-restart 仅用于 install")
@@ -105,6 +120,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		if arg == "--manage-external" && command != "component" {
 			return errors.New("--manage-external 仅用于 component update/uninstall codexapp")
+		}
+		if (arg == "--codex-proxy" || arg == "--ide-settings") && command != "install" && command != "proxy-config" {
+			return errors.New("--codex-proxy 和 --ide-settings 仅用于 install 或 proxy-config set")
 		}
 	}
 	if command == "autostart" {
@@ -137,6 +155,8 @@ func run(ctx context.Context, args []string) error {
 	var waitIdle time.Duration
 	opt := app.InstallOptions{Backend: "auto"}
 	cop := app.ComponentOptions{ShellIntegration: true}
+	proxyOpt := app.CodexProxyOptions{}
+	proxyFlags := false
 	network := app.DefaultNetworkOptions()
 	positional := []string{}
 	for j := 0; j < len(args); j++ {
@@ -175,7 +195,7 @@ func run(ctx context.Context, args []string) error {
 			if e != nil || waitIdle <= 0 {
 				return errors.New("--wait-idle 需要正数时限，例如 30m 或 24h")
 			}
-		case "--backend", "--codex", "--version", "--extension-root", "--entrypoint-dir", "--path", "--password-file", "--port", "--media-dir", "--shell", "--component", "--npm-registry", "--node-mirror", "--conda-mirror", "--proxy":
+		case "--backend", "--codex", "--version", "--extension-root", "--entrypoint-dir", "--path", "--password-file", "--port", "--media-dir", "--shell", "--component", "--npm-registry", "--node-mirror", "--conda-mirror", "--proxy", "--codex-proxy", "--ide-settings":
 			if j+1 >= len(args) {
 				return fmt.Errorf("%s缺少参数", arg)
 			}
@@ -213,6 +233,12 @@ func run(ctx context.Context, args []string) error {
 				network.UseMirrors, network.CondaMirror = true, v
 			case "--proxy":
 				network.ProxyMode, network.Proxy = "custom", v
+			case "--codex-proxy":
+				proxyFlags = true
+				proxyOpt.URL = v
+			case "--ide-settings":
+				proxyFlags = true
+				proxyOpt.SettingsPaths = append(proxyOpt.SettingsPaths, v)
 			}
 		default:
 			if strings.HasPrefix(arg, "--") {
@@ -222,6 +248,18 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 	opt.Yes = yes
+	proxyOpt.Yes, proxyOpt.DryRun = yes, dry
+	if proxyFlags {
+		if command != "install" && (command != "proxy-config" || len(positional) != 1 || positional[0] != "set") {
+			return errors.New("--codex-proxy 和 --ide-settings 仅用于 install 或 proxy-config set")
+		}
+		if err := app.ValidateCodexProxyURL(proxyOpt.URL); err != nil {
+			return err
+		}
+		if command == "install" {
+			opt.CodexProxy = &proxyOpt
+		}
+	}
 	if cop.ManageExternal && (command != "component" || len(positional) != 2 || positional[1] != "codexapp" || (positional[0] != "update" && positional[0] != "uninstall")) {
 		return errors.New("--manage-external 仅用于 component update/uninstall codexapp")
 	}
@@ -260,6 +298,44 @@ func run(ctx context.Context, args []string) error {
 	case "doctor":
 		fmt.Print(a.Diagnose(ctx))
 		return nil
+	case "proxy-config":
+		if len(positional) != 1 {
+			return errors.New("proxy-config show|set|restore；set 需要 --codex-proxy URL，可用 --ide-settings 指定目标 settings.json")
+		}
+		switch positional[0] {
+		case "show":
+			fmt.Println(a.CurrentCodexProxySummary())
+			return nil
+		case "set":
+			plan, err := a.PlanCodexProxy(proxyOpt, a.S.SelectedRoots)
+			if err != nil {
+				return err
+			}
+			fmt.Println(plan.Summary())
+			if dry {
+				return nil
+			}
+			if !confirm(yes, "同步上述 Codex 与 IDE 代理设置？已运行服务需空闲时重启，IDE 需重载。") {
+				return nil
+			}
+			proxyOpt.Yes = true
+			return a.ConfigureCodexProxy(ctx, proxyOpt)
+		case "restore":
+			plan, err := a.PlanRestoreCodexProxy()
+			if err != nil {
+				return err
+			}
+			fmt.Println(plan.Summary())
+			if dry {
+				return nil
+			}
+			if !confirm(yes, "恢复本工具修改前的代理字段？保留其他配置；不自动重启后台。") {
+				return nil
+			}
+			return a.RestoreCodexProxy(ctx, true, false)
+		default:
+			return errors.New("proxy-config 仅支持 show、set 或 restore")
+		}
 	case "install":
 		if !yes && !dry {
 			if _, _, e = a.PlanInstall(ctx, opt); e != nil {
@@ -320,7 +396,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		return a.Rollback(ctx, positional[0], force)
 	case "uninstall":
-		if !confirm(yes, "恢复扩展入口并卸载核心；外部环境和维护资料保留。") {
+		if !confirm(yes, "移除桥接入口并卸载核心，之后需重新安装 Codex 插件；外部环境、认证和会话保留。") {
 			return nil
 		}
 		return a.Uninstall(ctx, force)
@@ -399,14 +475,20 @@ func run(ctx context.Context, args []string) error {
 
 var _ = filepath.Separator
 
-const help = `Codex 后台管理 4.1
+const help = `Codex 后台管理 4.2
 无参数：状态首页和交互向导；非交互：只读状态。
 全局参数（命令前）：--home DIR --installer-dir DIR --runtime DIR
 
 inspect [--json] | status | doctor | logs
 install --extension-root DIR [--codex PATH|managed] [--backend auto|systemd|container]
   [--entrypoint-dir DIR] [--component NAME] [--linger] [--no-auto-restart] [--dry-run] [--yes]
+  [--codex-proxy http(s)://HOST:PORT] [--ide-settings /absolute/settings.json]
   崩溃后默认最多自动重启 5 次；--no-auto-restart 关闭部署的自动恢复
+  Codex 代理默认不配置；启用时同步 CODEX_HOME/.env 与所选 IDE 的代理字段
+proxy-config show
+proxy-config set --codex-proxy URL [--ide-settings PATH ...] [--dry-run] [--yes]
+proxy-config restore [--dry-run] [--yes]
+  持久代理与下载用的 --proxy 独立；影响目标 IDE 的其他扩展，不自动重启
 repair | recover | start | stop | restart [--yes] [--force]
 update [--version VERSION] [--wait-idle 30m] [--yes] [--force]
   --wait-idle: 在当前进程等待连续空闲，超时退出；不能与 --force 同用

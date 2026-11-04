@@ -22,7 +22,7 @@ func (a *App) Status(ctx context.Context) string {
 	if a.S.Installed {
 		status = "已安装"
 	}
-	text := fmt.Sprintf("目标 %s@%s\n部署 %s\n运行必需资料 %s\n日志与历史资料 %s\n", inv.User, inv.Host, status, a.maintenanceRoot(), a.P.Data)
+	text := fmt.Sprintf("目标 %s@%s\n部署 %s\n运行数据 %s\n安装器资料 %s\n", inv.User, inv.Host, status, a.P.Runtime, a.P.Data)
 	for _, kind := range []string{"codex", "node", "conda", "codexapp"} {
 		cs := inv.Candidates[kind]
 		usable := "未发现兼容环境"
@@ -50,6 +50,7 @@ func (a *App) Status(ctx context.Context) string {
 			}
 		}
 	}
+	text += "Codex 运行代理: " + a.CurrentCodexProxySummary() + "\n"
 	for _, warning := range a.maintenanceWarnings() {
 		text += "警告: " + warning + "\n"
 	}
@@ -90,11 +91,6 @@ func (a *App) Diagnose(ctx context.Context) string {
 			text += "文件变化/缺失: " + f.Path + "\n"
 		}
 	}
-	for _, b := range a.S.Bindings {
-		if e := a.VerifyBackup(b.BackupID); e != nil {
-			text += "必要恢复原件不可用: " + b.Entry + " · " + e.Error() + "\n"
-		}
-	}
 	for name, component := range a.S.Components {
 		if component == nil {
 			text += "组件记录无效: " + name + "\n"
@@ -103,6 +99,15 @@ func (a *App) Diagnose(ctx context.Context) string {
 		for _, id := range component.Backups {
 			if err := a.VerifyBackup(id); err != nil {
 				text += "组件恢复材料不可用: " + name + " · " + id + " · " + err.Error() + "\n"
+			}
+		}
+	}
+	if a.S.CodexProxy != nil {
+		for _, f := range a.S.CodexProxy.Files {
+			if f.BackupID != "" {
+				if err := a.VerifyBackup(f.BackupID); err != nil {
+					text += "代理恢复材料不可用: " + f.Path + " · " + err.Error() + "\n"
+				}
 			}
 		}
 	}
@@ -176,7 +181,7 @@ func (a *App) PlanInstall(ctx context.Context, opt InstallOptions) (Inventory, I
 			return inv, opt, errors.New("不能把将被接管的扩展目录内CLI作为后台；请选择独立CLI")
 		}
 	}
-	fmt.Fprintf(a.Out, "后台: %s\nCodex: %s\n运行必需资料: %s\n日志与历史资料: %s\n", opt.Backend, opt.CodexPath, a.maintenanceRoot(), a.P.Data)
+	fmt.Fprintf(a.Out, "后台: %s\nCodex: %s\n运行数据: %s\n安装器资料: %s\n", opt.Backend, opt.CodexPath, a.P.Runtime, a.P.Data)
 	if opt.NoAutoRestart {
 		fmt.Fprintln(a.Out, "崩溃后自动重启: 关闭；异常退出后等待手动启动")
 	} else {
@@ -188,6 +193,13 @@ func (a *App) PlanInstall(ctx context.Context, opt InstallOptions) (Inventory, I
 	}
 	if opt.Backend == "container" {
 		fmt.Fprintf(a.Out, "启动钩子: %s/codex-bg.sh；需持久化运行/用户/维护目录并由镜像执行\n", opt.EntrypointDir)
+	}
+	if opt.CodexProxy != nil {
+		p, err := a.PlanCodexProxy(*opt.CodexProxy, opt.Roots)
+		if err != nil {
+			return inv, opt, err
+		}
+		fmt.Fprintln(a.Out, p.Summary())
 	}
 	for _, name := range opt.Components {
 		if name == "marketplace" {
@@ -395,6 +407,15 @@ func (a *App) installCoreLocked(ctx context.Context, opt InstallOptions, t *Tran
 	if e = a.installAdapter(ctx, t); e != nil {
 		return e
 	}
+	if opt.CodexProxy != nil {
+		p, err := a.PlanCodexProxy(*opt.CodexProxy, opt.Roots)
+		if err != nil {
+			return err
+		}
+		if err = a.applyCodexProxy(t, p); err != nil {
+			return err
+		}
+	}
 	a.S.Installed = true
 	if e = a.Save(); e != nil {
 		return e
@@ -405,7 +426,7 @@ func (a *App) installCoreLocked(ctx context.Context, opt InstallOptions, t *Tran
 	if e = a.Start(ctx); e != nil {
 		return e
 	}
-	a.progress("阶段 4/5 · 后台已就绪，备份并配置选定扩展入口")
+	a.progress("阶段 4/5 · 后台已就绪，配置选定扩展入口（不备份原插件，解除后需重装插件）")
 	for _, r := range opt.Roots {
 		exts, e := scanRoot(r)
 		if e != nil {
@@ -460,7 +481,7 @@ func (a *App) installAdapter(ctx context.Context, t *Transaction) error {
 	if _, e := os.Stat(p); e == nil && !a.S.Installed {
 		return errors.New("容器钩子已被其他安装占用")
 	}
-	content := []byte("#!/bin/sh\n# codex-bg managed container startup\n" + shellQuote(a.P.Binary()) + " --home " + shellQuote(a.P.Home) + " --runtime " + shellQuote(a.P.Runtime) + " autostart || { printf 'Codex background failed; inspect installer-data/logs\\n' >&2; exit 0; }\n")
+	content := []byte("#!/bin/sh\n# codex-bg managed container startup\n" + shellQuote(a.P.Binary()) + " --home " + shellQuote(a.P.Home) + " --runtime " + shellQuote(a.P.Runtime) + " autostart || { printf 'Codex background failed; run codex-bg logs\\n' >&2; exit 0; }\n")
 	return a.txWrite(t, p, content, 0755, "entrypoint")
 }
 func (a *App) Recover(ctx context.Context) error {
@@ -472,8 +493,28 @@ func (a *App) Recover(ctx context.Context) error {
 	return a.recoverLocked(ctx)
 }
 func (a *App) recoverLocked(ctx context.Context) error {
-	raw, e := os.ReadFile(filepath.Join(a.maintenanceRoot(), "transactions", "active.json"))
+	maintenance, e := a.readRuntimeMaintenance()
+	if e != nil {
+		return e
+	}
+	if maintenance != nil && maintenance.Completed {
+		return a.finishCompletedTransaction(maintenance.ID)
+	}
+	if e = checkParents(a.transactionFile()); e != nil {
+		return e
+	}
+	raw, e := os.ReadFile(a.transactionFile())
 	if errors.Is(e, os.ErrNotExist) {
+		if maintenance != nil {
+			return fmt.Errorf("操作 %s 尚未完成，但安装器事务已丢失: %s；无法自动恢复，后台维护保护保持不变", maintenance.ID, a.transactionFile())
+		}
+		control, err := a.readRuntimeControl()
+		if err != nil {
+			return err
+		}
+		if control.Mode != "normal" {
+			return errors.New("后台仍处于维护状态，但安装器事务和维护摘要缺失；无法自动恢复")
+		}
 		return nil
 	}
 	if e != nil {
@@ -482,6 +523,24 @@ func (a *App) recoverLocked(ctx context.Context) error {
 	var t Transaction
 	if e = json.Unmarshal(raw, &t); e != nil {
 		return e
+	}
+	value := maintenanceForTransaction(&t)
+	if e = value.validate(); e != nil {
+		return e
+	}
+	// The compact gate is written first. Recovery can be interrupted while
+	// changing an operation's final reporting suffix to "-restored", before
+	// the full journal catches up; it is still the same recovery operation.
+	if maintenance != nil && (maintenance.ID != t.ID || strings.TrimSuffix(maintenance.Action, "-restored") != strings.TrimSuffix(t.Action, "-restored") || maintenance.HasCodexApp != (t.CodexApp != nil)) {
+		return errors.New("安装器事务与后台维护状态不一致，未执行恢复")
+	}
+	if maintenance == nil {
+		if e = a.saveRuntimeMaintenance(value); e != nil {
+			return e
+		}
+	}
+	if strings.HasPrefix(t.Action, "codex-proxy-") {
+		return a.recoverCodexProxy(&t)
 	}
 	if strings.HasPrefix(t.Action, "codexapp-") {
 		unlock, err := a.codexAppLifecycleLock()
@@ -518,39 +577,8 @@ func (a *App) recoverLocked(ctx context.Context) error {
 			return e
 		}
 	}
-	for i := len(t.Resources) - 1; i >= 0; i-- {
-		r := t.Resources[i]
-		h, e := Hash(r.Path)
-		if r.Deleted && errors.Is(e, os.ErrNotExist) {
-			if e = a.RestoreBackup(r.BackupID); e != nil {
-				return e
-			}
-			continue
-		}
-		if errors.Is(e, os.ErrNotExist) && r.Created {
-			continue
-		}
-		if e != nil {
-			return e
-		}
-		if h != r.Hash {
-			if r.BackupID != "" {
-				b, er := a.ReadBackup(r.BackupID)
-				if er == nil && h == b.Hash {
-					continue
-				}
-			}
-			return fmt.Errorf("恢复冲突，保留 %s", r.Path)
-		}
-		if r.Created {
-			if e = os.Remove(r.Path); e != nil {
-				return e
-			}
-		} else {
-			if e = a.RestoreBackup(r.BackupID); e != nil {
-				return e
-			}
-		}
+	if e = a.restoreTransactionResources(&t); e != nil {
+		return e
 	}
 	if a.S.Backend == "systemd" {
 		if !t.Previous.Installed {
@@ -569,6 +597,9 @@ func (a *App) recoverLocked(ctx context.Context) error {
 		}
 	}
 	// Keep explicitly installed components even when core selection fails.
+	if e = a.restoreManagedCodexSelection(ctx, t.Previous); e != nil {
+		return e
+	}
 	components := a.S.Components
 	a.S = t.Previous
 	if a.S.Components == nil {
@@ -744,6 +775,9 @@ func (a *App) Update(ctx context.Context, version string, force bool) (err error
 	return a.commit(t)
 }
 func (a *App) Rollback(ctx context.Context, id string, force bool) error {
+	if a.S.CodexProxy != nil {
+		return errors.New("当前配置了 Codex 代理；请先 proxy-config restore 恢复代理，再回退核心，以免旧程序无法恢复代理配置")
+	}
 	if !validID(id) {
 		return errors.New("rollback需history事务ID")
 	}
@@ -769,6 +803,11 @@ func (a *App) Rollback(ctx context.Context, id string, force bool) error {
 		return e
 	}
 	defer unlock()
+	// Lock reloads persisted state: another confirmed proxy operation may have
+	// completed after this command's initial read-only checks.
+	if a.S.CodexProxy != nil {
+		return errors.New("当前配置了 Codex 代理；请先 proxy-config restore 恢复代理，再回退核心，以免旧程序无法恢复代理配置")
+	}
 	if a.hasPending() {
 		return errors.New("先恢复未完成事务")
 	}
@@ -787,10 +826,15 @@ func (a *App) Rollback(ctx context.Context, id string, force bool) error {
 	// The archive association may have changed since this update. Rolling back
 	// program files must not point logs and historical metadata at an old path.
 	t.Previous.Installer = a.S.Installer
+	// Proxy configuration is independently maintained, not part of a core-version rollback.
+	t.Previous.CodexProxy = a.S.CodexProxy
 	// Validate and copy every historical recovery input before changing the
 	// runtime intent. A missing installer archive must never leave the service
 	// stopped with an incomplete rollback transaction.
 	if e = a.preflightRollbackBackups(&t); e != nil {
+		return e
+	}
+	if _, e = a.managedCodexSelection(ctx, t.Previous); e != nil {
 		return e
 	}
 	t.PreviousControl = &control
@@ -834,11 +878,12 @@ func (a *App) Uninstall(ctx context.Context, force bool) error {
 		return errors.New("先recover")
 	}
 	for _, b := range a.S.Bindings {
-		if h, e := Hash(b.Entry); e == nil && h == b.Hash {
-			if e = a.VerifyBackup(b.BackupID); e != nil {
-				return fmt.Errorf("恢复材料缺失 %s；保留后台", b.Entry)
-			}
+		if err := a.preflightDetachBinding(b); err != nil {
+			return err
 		}
+	}
+	if e = a.restoreCodexProxyLocked(); e != nil {
+		return e
 	}
 	if _, e = a.setRuntimeIntent("stopped", "uninstalling", "", false); e != nil {
 		return e
@@ -893,21 +938,6 @@ func (a *App) Uninstall(ctx context.Context, force bool) error {
 		// Keep the archive association and backup index accessible after core
 		// removal. The operation lock also protects later backup management.
 	}
-	fmt.Fprintf(a.Out, "核心已卸载。备份索引保留在 %s；日志与历史资料在 %s（如目录仍存在）。\n", a.maintenanceRoot(), a.P.Data)
+	fmt.Fprintf(a.Out, "核心已卸载。请重新安装所选 Codex 插件以恢复其自带启动程序。安装器备份和历史保留在 %s，后台日志保留在 %s。\n", a.P.Data, filepath.Join(a.P.Runtime, "logs"))
 	return nil
-}
-func (a *App) Logs() string {
-	dir := filepath.Join(a.P.Data, "logs")
-	items, e := os.ReadDir(dir)
-	if e != nil {
-		return e.Error()
-	}
-	text := "日志目录: " + dir + "\n"
-	for _, x := range items {
-		if !x.IsDir() {
-			i, _ := x.Info()
-			text += fmt.Sprintf("%s · %d bytes\n", x.Name(), i.Size())
-		}
-	}
-	return text
 }

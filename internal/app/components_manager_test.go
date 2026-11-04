@@ -342,11 +342,11 @@ func TestComponentsCodexUpgradePinsOldReleaseAndRestoresFailedSelection(t *testi
 	if old.Path == upgraded.Path || !strings.Contains(old.Path, "/releases/0.153.4/") {
 		t.Fatal("core candidate not pinned to immutable release")
 	}
-	if info, e := os.Lstat(filepath.Dir(old.Path)); e != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("old runtime release bytes were not archived")
+	if _, e := os.Lstat(filepath.Dir(old.Path)); !os.IsNotExist(e) {
+		t.Fatal("unused old runtime release was not moved to installer history")
 	}
-	if b, e := os.ReadFile(old.Path); e != nil || string(b) != "0.153.4" {
-		t.Fatal("rollback path broken by archival")
+	if _, e := a.readCodexReleaseArchive(filepath.Dir(old.Path)); e != nil {
+		t.Fatal("rollback release unavailable in installer history", e)
 	}
 	failVersion = "0.153.6"
 	if _, err = a.InstallManagedCodex(context.Background(), failVersion); err == nil {

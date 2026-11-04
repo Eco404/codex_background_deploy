@@ -103,6 +103,31 @@ func (f runtimeSocketFile) matches(st *syscall.Stat_t) bool {
 	return st != nil && st.Dev == f.Device && st.Ino == f.Inode && st.Uid == f.UID && st.Mode == f.Mode && st.Ctim == f.CTime
 }
 
+// Linux mount device numbers (notably Docker overlay devices) may change after
+// a host boot. Only a proven boot transition permits that one difference; inode,
+// ctime, owner, type and permissions still have to match the recorded object.
+// Callers must also prove owner death, link identity and socket inactivity, then
+// retain the current full identity for the final same-boot removal checks.
+func (f runtimeSocketFile) matchesRecovery(st *syscall.Stat_t, changedBoot bool) bool {
+	return st != nil && (st.Dev == f.Device || changedBoot) && st.Ino == f.Inode && st.Uid == f.UID && st.Mode == f.Mode && st.Ctim == f.CTime
+}
+
+func runtimeBootIdentityValid(boot string) bool {
+	if len(boot) != 36 {
+		return false
+	}
+	for i, c := range boot {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+		} else if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) runtimeSocketOwnershipFile() string {
 	return filepath.Join(a.P.Runtime, "run", "socket-owner.json")
 }
@@ -175,7 +200,7 @@ func (a *App) readRuntimeSocketOwnership() (runtimeSocketOwnership, error) {
 	if err = json.Unmarshal(raw, &proof); err != nil {
 		return proof, err
 	}
-	if proof.Schema != 1 || proof.Generation == "" || proof.Path != a.P.Socket || proof.Supervisor.Runtime != a.P.Runtime || proof.Supervisor.Binary != a.P.Binary() || proof.Supervisor.UID != os.Getuid() || proof.Entry.UID != uint32(os.Getuid()) || proof.Entry.Inode == 0 || proof.Child.BootID == "" || proof.Child.BootID != proof.Supervisor.BootID {
+	if proof.Schema != 1 || proof.Generation == "" || proof.Path != a.P.Socket || proof.Supervisor.Runtime != a.P.Runtime || proof.Supervisor.Binary != a.P.Binary() || proof.Supervisor.UID != os.Getuid() || proof.Entry.UID != uint32(os.Getuid()) || proof.Entry.Inode == 0 || !runtimeBootIdentityValid(proof.Child.BootID) || proof.Child.BootID != proof.Supervisor.BootID {
 		return proof, errors.New("socket ownership record does not match this runtime")
 	}
 	if proof.Target != nil {
@@ -216,51 +241,59 @@ func (a *App) recoverRuntimeSocketLocked(generation string) error {
 	_, err := a.updateRuntimeControl(generation, func(c *runtimeControl) error {
 		proof, err := a.readRuntimeSocketOwnership()
 		if err != nil {
-			return fmt.Errorf("socket exists without reliable recovery evidence; preserving it: %w", err)
+			return runtimeStartupCause("socket_evidence_unavailable", fmt.Errorf("socket exists without reliable recovery evidence; preserving it: %w", err))
 		}
+		currentBoot, err := runtimeBootID()
+		if err != nil {
+			return runtimeStartupCause("boot_identity_unavailable", err)
+		}
+		changedBoot := runtimeBootIdentityValid(proof.Supervisor.BootID) && proof.Supervisor.BootID != currentBoot
 		for _, process := range []runtimeChild{{PID: proof.Supervisor.PID, Start: proof.Supervisor.Start, BootID: proof.Supervisor.BootID}, proof.Child} {
 			gone, err := runtimeRecordedProcessGone(process.PID, process.Start, process.BootID)
 			if err != nil || !gone {
-				return errors.New("recorded socket owner is still running or cannot be verified; preserving socket")
+				return runtimeStartupCause("socket_owner_unavailable", errors.New("recorded socket owner is still running or cannot be verified; preserving socket"))
 			}
 		}
 		if c.Child != nil && (c.Child.PID != proof.Child.PID || c.Child.Start != proof.Child.Start || c.Child.BootID != "" && c.Child.BootID != proof.Child.BootID) {
-			return errors.New("current child differs from socket recovery evidence; preserving socket")
+			return runtimeStartupCause("socket_child_changed", errors.New("current child differs from socket recovery evidence; preserving socket"))
 		}
 		entry, err := os.Lstat(a.P.Socket)
 		if err != nil {
 			return err
 		}
 		st, ok := entry.Sys().(*syscall.Stat_t)
-		if !ok || !proof.Entry.matches(st) {
-			return errors.New("socket entry was replaced; preserving it")
+		if !ok || !proof.Entry.matchesRecovery(st, changedBoot) {
+			return runtimeStartupCause("socket_entry_changed", errors.New("socket entry was replaced; preserving it"))
 		}
+		entryIdentity := runtimeSocketFileFrom(runtimeSocketIdentityFrom(st))
 		targetExists := false
+		var targetIdentity runtimeSocketFile
 		if proof.Target != nil {
 			link, err := os.Readlink(a.P.Socket)
 			if err != nil || link != proof.TargetLink {
-				return errors.New("socket link was changed; preserving it")
+				return runtimeStartupCause("socket_link_changed", errors.New("socket link was changed; preserving it"))
 			}
 			target, err := runtimeSocketStat(proof.TargetPath)
 			if err == nil {
-				if !proof.Target.matches(target) {
-					return errors.New("socket target was replaced; preserving it")
+				if !proof.Target.matchesRecovery(target, changedBoot) {
+					return runtimeStartupCause("socket_target_changed", errors.New("socket target was replaced; preserving it"))
 				}
 				targetExists = true
+				targetIdentity = runtimeSocketFileFrom(runtimeSocketIdentityFrom(target))
 			} else if !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("socket target is unknown; preserving it: %w", err)
+				return runtimeStartupCause("socket_target_unknown", fmt.Errorf("socket target is unknown; preserving it: %w", err))
 			}
 		}
 		if err := runtimeInactiveSocket(a.P.Socket); err != nil {
-			return err
+			return runtimeStartupCause("socket_not_inactive", err)
 		}
 		if targetExists {
 			if err := runtimeInactiveSocket(proof.TargetPath); err != nil {
-				return err
+				return runtimeStartupCause("socket_not_inactive", err)
 			}
 			target, err := runtimeSocketStat(proof.TargetPath)
-			if err != nil || !proof.Target.matches(target) {
-				return errors.New("socket target changed during recovery")
+			if err != nil || !targetIdentity.matches(target) {
+				return runtimeStartupCause("socket_target_changed", errors.New("socket target changed during recovery"))
 			}
 			if err = os.Remove(proof.TargetPath); err != nil {
 				return err
@@ -271,13 +304,13 @@ func (a *App) recoverRuntimeSocketLocked(generation string) error {
 			return err
 		}
 		st, ok = entry.Sys().(*syscall.Stat_t)
-		if !ok || !proof.Entry.matches(st) {
-			return errors.New("socket entry changed during recovery")
+		if !ok || !entryIdentity.matches(st) {
+			return runtimeStartupCause("socket_entry_changed", errors.New("socket entry changed during recovery"))
 		}
 		if err = os.Remove(a.P.Socket); err != nil {
 			return err
 		}
-		a.runtimeStatus("socket-recovery", map[string]any{"ok": true, "code": "registered_stale_socket_removed"})
+		a.runtimeStatus("socket-recovery", map[string]any{"ok": true, "code": "registered_stale_socket_removed", "boot_changed": changedBoot, "device_changed": proof.Entry.Device != entryIdentity.Device || targetExists && proof.Target.Device != targetIdentity.Device})
 		return nil
 	})
 	return err

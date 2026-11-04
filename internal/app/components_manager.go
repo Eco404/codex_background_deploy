@@ -588,6 +588,9 @@ func (a *App) removeComponent(ctx context.Context, name string) error {
 	return a.Save()
 }
 func (a *App) RunComponent(ctx context.Context, name string) error {
+	service := *a
+	a = &service
+	a.RuntimeProcess = true
 	if name != "codexapp" {
 		return errors.New("unknown component process")
 	}

@@ -281,6 +281,9 @@ func (a *App) runtimeKnownNotRunning() bool {
 // The image's startup hook preserves stopped, maintenance and exhausted states.
 // Only an explicit Service(start/restart) resets a failed recovery budget.
 func (a *App) AutoStart(ctx context.Context) error {
+	service := *a
+	a = &service
+	a.RuntimeProcess = true
 	unlock, err := a.Lock()
 	if err != nil {
 		return err

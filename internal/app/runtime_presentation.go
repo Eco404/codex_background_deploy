@@ -10,20 +10,22 @@ import (
 // RuntimeStatus is a read-only presentation snapshot. The control file remains
 // the authoritative runtime state; inspecting it must never repair or reset it.
 type RuntimeStatus struct {
-	AutoRestart  bool         `json:"auto_restart"`
-	Recorded     bool         `json:"recorded"`
-	Desired      string       `json:"desired,omitempty"`
-	Mode         string       `json:"mode,omitempty"`
-	Operation    string       `json:"operation,omitempty"`
-	Retries      int          `json:"retries"`
-	MaxRetries   int          `json:"max_retries"`
-	NextRetry    *time.Time   `json:"next_retry,omitempty"`
-	LastExit     *runtimeExit `json:"last_exit,omitempty"`
-	ControlError string       `json:"control_error,omitempty"`
+	AutoRestart        bool                   `json:"auto_restart"`
+	Recorded           bool                   `json:"recorded"`
+	Desired            string                 `json:"desired,omitempty"`
+	Mode               string                 `json:"mode,omitempty"`
+	Operation          string                 `json:"operation,omitempty"`
+	Retries            int                    `json:"retries"`
+	MaxRetries         int                    `json:"max_retries"`
+	NextRetry          *time.Time             `json:"next_retry,omitempty"`
+	LastExit           *runtimeExit           `json:"last_exit,omitempty"`
+	ControlError       string                 `json:"control_error,omitempty"`
+	LastStartupFailure *RuntimeStartupFailure `json:"last_startup_failure,omitempty"`
 }
 
 func (a *App) readRuntimeStatus() *RuntimeStatus {
 	s := &RuntimeStatus{AutoRestart: a.AutoRestartEnabled(), MaxRetries: runtimeMaxRetries}
+	s.LastStartupFailure = a.readRuntimeStartupFailure()
 	c, err := a.readRuntimeControl()
 	if err != nil {
 		s.ControlError = err.Error()
@@ -57,12 +59,19 @@ func (s *RuntimeStatus) Summary(state string) string {
 		policy = "关闭"
 	}
 	fmt.Fprintf(&text, "崩溃后自动重启：%s", policy)
+	appendFailure := func() {
+		if failure := s.LastStartupFailure; failure != nil {
+			fmt.Fprintf(&text, "\n最近启动失败（历史记录）：%s · %s", displayRuntimeTime(failure.Time), failure.Summary())
+		}
+	}
 	if s.ControlError != "" {
 		fmt.Fprintf(&text, "\n控制状态异常：%s；先检查或恢复，未重置重试额度", s.ControlError)
+		appendFailure()
 		return text.String()
 	}
 	if !s.Recorded {
 		text.WriteString("\n运行意图尚无记录，首次启动后登记")
+		appendFailure()
 		return text.String()
 	}
 	fmt.Fprintf(&text, " · 已用重试 %d/%d", s.Retries, s.MaxRetries)
@@ -100,6 +109,7 @@ func (s *RuntimeStatus) Summary(state string) string {
 	if state == "stopping" || state == "stop_failed" {
 		text.WriteString("\n停止尚未确认完成；可再次选择停止，确认进程退出后才可启动")
 	}
+	appendFailure()
 	return text.String()
 }
 

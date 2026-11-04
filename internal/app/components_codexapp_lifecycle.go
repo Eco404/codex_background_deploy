@@ -63,42 +63,27 @@ func (a *App) hasCodexAppOwnedUnit(c *Component) bool {
 // A pending Web-only transaction does not prevent the independent Codex core
 // from starting after a container rebuild. Corrupt/unknown journals still block.
 func (a *App) pendingBlocksCoreStart() bool {
-	b, err := os.ReadFile(filepath.Join(a.maintenanceRoot(), "transactions", "active.json"))
-	if os.IsNotExist(err) {
-		return false
-	}
+	m, err := a.maintenanceStatus()
 	if err != nil {
 		return true
 	}
-	var tx Transaction
-	return json.Unmarshal(b, &tx) != nil || tx.CodexApp == nil || !strings.HasPrefix(tx.Action, "codexapp-")
+	return m != nil && !m.Completed && !m.HasCodexApp
 }
 
 func (a *App) codexAppMaintenancePending() bool {
-	b, err := os.ReadFile(filepath.Join(a.maintenanceRoot(), "transactions", "active.json"))
-	if os.IsNotExist(err) {
-		return false
-	}
+	m, err := a.maintenanceStatus()
 	if err != nil {
 		return true
 	}
-	var tx Transaction
-	return json.Unmarshal(b, &tx) != nil || strings.HasPrefix(tx.Action, "codexapp-")
+	return m != nil && !m.Completed && m.HasCodexApp
 }
 
 func (a *App) checkCodexAppStartupMaintenance() error {
-	b, err := os.ReadFile(filepath.Join(a.maintenanceRoot(), "transactions", "active.json"))
-	if os.IsNotExist(err) {
-		return nil
-	}
+	m, err := a.maintenanceStatus()
 	if err != nil {
 		return err
 	}
-	var tx Transaction
-	if err = json.Unmarshal(b, &tx); err != nil {
-		return err
-	}
-	if strings.HasPrefix(tx.Action, "codexapp-") && tx.Stage != "verifying" && tx.Stage != "restoring" && tx.Stage != "completed" {
+	if m != nil && !m.Completed && m.HasCodexApp && m.Stage != "verifying" && m.Stage != "restoring" && m.Stage != "completed" {
 		return errors.New("CodexApp 正在维护，完成或 recover 后才能启动")
 	}
 	return nil
@@ -643,7 +628,7 @@ func (a *App) beginCodexAppTransaction(action, prefix string, running, enabled b
 		return nil, err
 	}
 	t := &Transaction{ID: ID(), Action: "codexapp-" + action, Started: time.Now().UTC(), Previous: previous}
-	t.CodexApp = &codexAppTransaction{Root: filepath.Join(a.maintenanceRoot(), "transactions", "codexapp-"+t.ID), Prefix: prefix, Running: running, Enabled: enabled}
+	t.CodexApp = &codexAppTransaction{Root: filepath.Join(a.P.Data, "transactions", "codexapp-"+t.ID), Prefix: prefix, Running: running, Enabled: enabled}
 	if action == "update" {
 		t.CodexApp.Working = filepath.Join(a.P.Data, "tmp", "codexapp-update-"+t.ID)
 	}

@@ -276,7 +276,9 @@ func (a *App) checkMarketplace(c *Component) error {
 	if !sameGallery(gallery, []byte(microsoftGallery)) {
 		return errors.New("插件源与已登记的微软源不一致；需要重新应用或检查外部改动")
 	}
-	if c.Ownership == "managed" {
+	// Recovery availability is an installer concern. A running service only
+	// needs to verify the effective gallery, even when installer-data is gone.
+	if c.Ownership == "managed" && !a.RuntimeProcess {
 		_, err = a.marketplaceOriginal(c)
 	}
 	return err
@@ -289,6 +291,9 @@ func (a *App) applyMarketplace(ctx context.Context, c *Component) error {
 	raw, gallery, err := a.marketplaceCurrent(c)
 	if err != nil {
 		return err
+	}
+	if a.RuntimeProcess && sameGallery(gallery, []byte(microsoftGallery)) {
+		return nil
 	}
 	original, err := a.marketplaceOriginal(c)
 	if err != nil {

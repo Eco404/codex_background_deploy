@@ -61,7 +61,7 @@ func TestUIDeploymentRoutesByDetectedState(t *testing.T) {
 		}
 	})
 	m := &uiModel{networkReady: true, app: &App{}}
-	m.app.S.MaintenanceVersion = 2
+	m.app.S.MaintenanceVersion = 3
 	m.app.S.Installed = true
 	m.app.P.Data = t.TempDir()
 	m.deploymentMenu()
@@ -76,7 +76,7 @@ func TestUIDeploymentRoutesByDetectedState(t *testing.T) {
 func TestUIBackAndReadResultsStayInSection(t *testing.T) {
 	for _, returnKey := range []tea.KeyMsg{{Type: tea.KeyEsc}, {Type: tea.KeyEnter}} {
 		m := &uiModel{networkReady: true, ctx: context.Background(), app: &App{}, actions: UIActions{Status: func(context.Context) string { return "stopped" }}}
-		m.app.S.MaintenanceVersion = 2
+		m.app.S.MaintenanceVersion = 3
 		m.app.S.Installed = true
 		m.home()
 		uiChooseTest(t, m, "运行与维护")
@@ -131,7 +131,7 @@ func TestUIWizardBackPreservesSelectionAndDropsUnfinishedComponent(t *testing.T)
 func TestUICancelResetsStrongConfirmation(t *testing.T) {
 	called := false
 	m := &uiModel{networkReady: true, app: &App{}, actions: UIActions{Service: func(context.Context, string, bool) error { called = true; return nil }}}
-	m.app.S.MaintenanceVersion = 2
+	m.app.S.MaintenanceVersion = 3
 	m.app.S.Installed = true
 	m.serviceMenu()
 	uiChooseTest(t, m, "停止")
@@ -166,7 +166,7 @@ func TestUICancellingBrandingInputDoesNotEnableAddon(t *testing.T) {
 func TestUIMutationRefreshesStateBeforeReturning(t *testing.T) {
 	for _, returnKey := range []tea.KeyMsg{{Type: tea.KeyEsc}, {Type: tea.KeyEnter}} {
 		m := &uiModel{networkReady: true, ctx: context.Background(), app: &App{}}
-		m.app.S.MaintenanceVersion = 2
+		m.app.S.MaintenanceVersion = 3
 		m.app.S.Installed = true
 		m.app.P.Data = t.TempDir()
 		refreshed := false
@@ -237,7 +237,7 @@ func TestUIBackupLoadFailureCanReturnToFiles(t *testing.T) {
 func TestUICancelledComponentDraftDoesNotLeakIntoNextAction(t *testing.T) {
 	m := &uiModel{networkReady: true, app: &App{}}
 	m.app.P.Data = t.TempDir()
-	m.app.S.MaintenanceVersion = 2
+	m.app.S.MaintenanceVersion = 3
 	m.app.S.Installed = true
 	m.components()
 	uiChooseTest(t, m, "codexapp")

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // Status and the UI must remain read-only: missing optional archives are not
@@ -15,27 +14,21 @@ func (a *App) maintenanceWarnings() []string {
 	if !a.S.Installed && len(a.S.Components) == 0 {
 		return warnings
 	}
-	if a.S.MaintenanceVersion < 2 {
+	if a.S.MaintenanceVersion != 3 {
 		warnings = append(warnings, "检测到旧目录布局：此版本不迁移旧维护目录，请使用旧程序解除接管并卸载后重新安装。")
 		if !directoryExists(a.P.Data) {
 			warnings = append(warnings, "旧恢复资料已缺失：先重新安装相应插件以补齐原件，再核实旧部署的恢复与卸载条件；不要直接删除运行目录。")
 		}
 		return warnings
 	}
-	if _, err := os.ReadDir(a.maintenanceRoot()); err != nil {
-		warnings = append(warnings, "运行必需资料不可用："+a.maintenanceRoot()+"；自动维护及恢复可能受影响，请运行诊断。")
-	} else if a.S.DataID != "" {
-		id, err := os.ReadFile(filepath.Join(a.maintenanceRoot(), "directory-id"))
-		if err != nil || strings.TrimSpace(string(id)) != a.S.DataID {
-			warnings = append(warnings, "运行必需资料的身份校验失败；请核实 maintenance 目录，相关修改已受保护。")
-		}
-	}
 	if !a.artifactsAvailable() {
-		warnings = append(warnings, "日志与历史目录不可用：停止写入可选档案，不影响后台运行及扩展自动接管；可重新关联目录以恢复记录。")
+		warnings = append(warnings, "安装器资料目录不可用；后台运行、日志和插件自动接管不受影响。打开安装器会按绑定路径重建空目录，已删除的备份和历史不会恢复。")
 	}
 	missing := make(map[string]bool)
 	for _, id := range a.S.RecoveryMissing {
-		missing[id] = true
+		if a.recoveryBackupReferenced(id) {
+			missing[id] = true
+		}
 	}
 	check := func(id string) {
 		b, err := a.ReadBackup(id)
@@ -48,8 +41,12 @@ func (a *App) maintenanceWarnings() []string {
 			missing[id] = true
 		}
 	}
-	for _, binding := range a.S.Bindings {
-		check(binding.BackupID)
+	if a.S.CodexProxy != nil {
+		for _, file := range a.S.CodexProxy.Files {
+			if file.BackupID != "" {
+				check(file.BackupID)
+			}
+		}
 	}
 	for _, component := range a.S.Components {
 		if component == nil {
@@ -60,13 +57,28 @@ func (a *App) maintenanceWarnings() []string {
 		}
 	}
 	if len(missing) > 0 {
-		warnings = append(warnings, fmt.Sprintf("必要恢复材料缺失：%d项；既有后台可继续运行，但相关入口或组件无法保证完整恢复。", len(missing)))
+		warnings = append(warnings, fmt.Sprintf("安装器恢复材料缺失：%d项；后台可正常运行，相关组件或代理配置无法恢复到修改前。", len(missing)))
 	}
 	return warnings
 }
 
+func (a *App) backupAvailability(b Backup) string {
+	purpose := "历史备份"
+	if a.backupReferenced(b) {
+		purpose = "当前恢复所需"
+	}
+	if b.Deleted {
+		return purpose + " · 内容缺失"
+	}
+	info, err := os.Lstat(b.DataPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return purpose + " · 内容缺失或不可读"
+	}
+	return purpose
+}
+
 func (a *App) legacyLayoutBlock() string {
-	if a.S.MaintenanceVersion < 2 && (a.S.Installed || len(a.S.Components) > 0) {
+	if a.S.MaintenanceVersion != 3 && (a.S.Installed || len(a.S.Components) > 0) {
 		return "旧目录布局不支持直接修改，请使用旧程序卸载后重新安装"
 	}
 	return ""

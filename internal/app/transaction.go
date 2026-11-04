@@ -4,11 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
 )
 
 type TxResource struct {
+	ConfigMetadata       *ConfigFileMetadata `json:",omitempty"`
+	ConfigFile           bool                `json:",omitempty"`
 	Path, BackupID, Hash string
 	Created              bool
 	Deleted              bool
@@ -24,16 +25,20 @@ type Transaction struct {
 	CodexApp        *codexAppTransaction `json:",omitempty"`
 }
 
-func hasPending(data string) bool {
-	_, e := os.Stat(filepath.Join(data, "transactions", "active.json"))
-	return e == nil
-}
 func (a *App) saveTx(t *Transaction) error {
+	if a.RuntimeProcess {
+		return errors.New("后台自动维护不能创建安装器事务")
+	}
 	b, e := json.MarshalIndent(t, "", "  ")
 	if e != nil {
 		return e
 	}
-	return AtomicWrite(filepath.Join(a.maintenanceRoot(), "transactions", "active.json"), b, 0600)
+	// Record the service gate before the detailed journal. A process killed
+	// during either write must not expose a partly switched deployment as ready.
+	if e = a.saveRuntimeMaintenance(maintenanceForTransaction(t)); e != nil {
+		return e
+	}
+	return AtomicWrite(a.transactionFile(), b, 0600)
 }
 func (a *App) begin(action string) (*Transaction, error) {
 	if e := a.EnsureData(); e != nil {
@@ -114,7 +119,12 @@ func (a *App) commit(t *Transaction) error {
 			return e
 		}
 	}
-	if e = os.Remove(filepath.Join(a.maintenanceRoot(), "transactions", "active.json")); e != nil {
+	completed := maintenanceForTransaction(t)
+	completed.Completed = true
+	if e = a.saveRuntimeMaintenance(completed); e != nil {
+		return e
+	}
+	if e = a.finishCompletedTransaction(t.ID); e != nil {
 		return e
 	}
 	return a.archiveUnusedBackups()

@@ -45,7 +45,7 @@ func New(home, installer, runtimeDir string) (*App, error) {
 		}
 	}
 	a := &App{P: Paths{Home: home, Installer: installer, Data: filepath.Join(installer, "installer-data"), Runtime: runtimeDir, Socket: filepath.Join(runtimeDir, "run", "app-server.sock")}, Out: os.Stdout, Err: os.Stderr}
-	a.S = State{Schema: 1, MaintenanceVersion: 2, Installer: installer, CodexHome: filepath.Join(home, ".codex"), Components: map[string]*Component{}}
+	a.S = State{Schema: 1, MaintenanceVersion: 3, Installer: installer, CodexHome: filepath.Join(home, ".codex"), Components: map[string]*Component{}}
 	if err := a.Reload(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -196,35 +196,26 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	}
 	return os.Rename(tmp.Name(), dst)
 }
+
+// EnsureData prepares only the current actor's working files. Installed
+// services never need, create, or validate installer-data to keep running.
 func (a *App) EnsureData() error {
 	if err := a.checkLayout(); err != nil {
 		return err
+	}
+	if !a.RuntimeProcess {
+		return a.ensureArtifacts()
 	}
 	root := a.maintenanceRoot()
 	if err := checkParents(root); err != nil {
 		return err
 	}
-	marker := filepath.Join(root, "directory-id")
-	if a.S.DataID != "" {
-		raw, e := os.ReadFile(marker)
-		if e != nil || strings.TrimSpace(string(raw)) != a.S.DataID {
-			return errors.New("桥接器运行维护资料缺失或身份不符；请恢复运行数据目录，不能以空目录替代")
+	for _, name := range []string{"tmp", "transactions"} {
+		path := filepath.Join(root, name)
+		if err := checkParents(path); err != nil {
+			return err
 		}
-	}
-	if a.S.DataID == "" {
-		if raw, e := os.ReadFile(marker); e == nil {
-			a.S.DataID = strings.TrimSpace(string(raw))
-		} else if errors.Is(e, os.ErrNotExist) {
-			a.S.DataID = ID()
-			if e = AtomicWrite(marker, []byte(a.S.DataID+"\n"), 0600); e != nil {
-				return e
-			}
-		} else {
-			return e
-		}
-	}
-	for _, n := range []string{"backups", "tmp", "transactions"} {
-		if err := os.MkdirAll(filepath.Join(root, n), 0700); err != nil {
+		if err := os.MkdirAll(path, 0700); err != nil {
 			return err
 		}
 	}
@@ -256,12 +247,24 @@ func (a *App) Lock() (func(), error) {
 		f.Close()
 		return nil, err
 	}
+	if !a.RuntimeProcess {
+		if err = a.cleanupCodexReleaseRestores(); err != nil {
+			syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			f.Close()
+			return nil, err
+		}
+	}
 	if err = a.cleanupReplacements(); err != nil {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
 		return nil, err
 	}
 	if err = a.cleanupMarketplaceReplacements(); err != nil {
+		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+		return nil, err
+	}
+	if err = a.cleanupConfigReplacements(); err != nil {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
 		return nil, err
@@ -297,6 +300,7 @@ type rotatingLog struct {
 	mu              sync.Mutex
 	path, root      string
 	statePath, name string
+	createRoot      bool
 }
 
 func (l *rotatingLog) Write(b []byte) (int, error) {
@@ -309,6 +313,14 @@ func (l *rotatingLog) Write(b []byte) (int, error) {
 				l.root = filepath.Join(state.Installer, "installer-data", "logs")
 				l.path = filepath.Join(l.root, l.name+".log")
 			}
+		}
+	}
+	if err := checkParents(l.root); err != nil {
+		return len(b), nil
+	}
+	if l.createRoot {
+		if err := os.MkdirAll(l.root, 0700); err != nil {
+			return len(b), nil
 		}
 	}
 	if _, e := os.Stat(l.root); e != nil {
@@ -330,14 +342,27 @@ func (l *rotatingLog) Write(b []byte) (int, error) {
 }
 func (l *rotatingLog) Close() error { return nil }
 func (a *App) RuntimeLog(name string) io.WriteCloser {
-	if filepath.Base(name) != name {
+	if filepath.Base(name) != name || name == "." {
+		return discardCloser{io.Discard}
+	}
+	root := filepath.Join(a.P.Runtime, "logs")
+	return &rotatingLog{path: filepath.Join(root, name+".log"), root: root, name: name, createRoot: true}
+}
+
+// InstallerLog never recreates optional archives from an active operation.
+// The installer startup or a newly confirmed operation prepares them first.
+func (a *App) InstallerLog(name string) io.WriteCloser {
+	if filepath.Base(name) != name || name == "." {
 		return discardCloser{io.Discard}
 	}
 	root := filepath.Join(a.P.Data, "logs")
 	return &rotatingLog{path: filepath.Join(root, name+".log"), root: root, statePath: a.P.StateFile(), name: name}
 }
 func (a *App) event(kind, message string) {
-	l := a.RuntimeLog("operations")
+	l := a.InstallerLog("operations")
+	if a.RuntimeProcess {
+		l = a.RuntimeLog("operations")
+	}
 	defer l.Close()
 	b, _ := json.Marshal(map[string]any{"time": time.Now().UTC(), "event": kind, "message": message})
 	l.Write(append(b, '\n'))

@@ -76,22 +76,25 @@ type uiModel struct {
 	networkReady               bool
 	networkDraft               NetworkOptions
 	networkNext, networkBack   uiRoute
+	codexProxyDraft            CodexProxyOptions
+	codexProxyForInstall       bool
 	parentCtx                  context.Context
 	cancel                     context.CancelFunc
 	cancelling                 bool
 	quitAfterResult            bool
+	startupNotice              string
 }
 
 var uiTitle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("81"))
 var uiSelected = lipgloss.NewStyle().Foreground(lipgloss.Color("120"))
 var uiError = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 
-func RunUI(ctx context.Context, a *App, actions UIActions) error {
+func RunUI(ctx context.Context, a *App, actions UIActions, startupNotices ...string) error {
 	progress := &uiProgress{app: a}
 	out, stderr := a.Out, a.Err
 	a.Out, a.Err = progress, progress
 	defer func() { a.Out, a.Err = out, stderr }()
-	m := &uiModel{ctx: ctx, parentCtx: ctx, app: a, actions: actions, selected: map[string]bool{}, progress: progress}
+	m := &uiModel{ctx: ctx, parentCtx: ctx, app: a, actions: actions, selected: map[string]bool{}, progress: progress, startupNotice: strings.Join(startupNotices, "\n")}
 	m.home()
 	program := tea.NewProgram(m, tea.WithAltScreen(), tea.WithoutSignalHandler())
 	done := make(chan struct{})
@@ -187,7 +190,11 @@ func (m *uiModel) deploymentMenu() {
 		return m.networkWizard(uiShow((*uiModel).deploymentMenu), uiShow((*uiModel).deploymentMenu))
 	}))
 	if m.app.S.Installed {
+		items = append(items, m.item("Codex 网络代理 · .env 与 IDE", uiShow((*uiModel).codexProxyMenu)))
 		rollbackReason := m.coreBlock()
+		if rollbackReason == "" && m.app.S.CodexProxy != nil {
+			rollbackReason = "请先在 Codex 网络代理中恢复修改前的设置"
+		}
 		if rollbackReason == "" && !m.rollbackAvailable() {
 			rollbackReason = "没有可回滚的更新记录"
 		}
@@ -222,7 +229,7 @@ func (m *uiModel) deploymentMenu() {
 				})
 			}),
 			m.choice("卸载核心", uninstallReason, func(m *uiModel) tea.Cmd {
-				return m.forceChoice("卸载核心并恢复 Codex 插件原有启动方式", func(force bool) tea.Msg {
+				return m.forceChoice("卸载核心并移除桥接入口；随后需重新安装 Codex 插件", func(force bool) tea.Msg {
 					if m.actions.Uninstall == nil {
 						return unavailable()
 					}
@@ -275,7 +282,7 @@ func (m *uiModel) filesMenu() {
 	}
 	m.menu("备份与文件", uiShow((*uiModel).home),
 		m.item("备份管理", (*uiModel).loadBackups),
-		m.item("查看日志", func(m *uiModel) tea.Cmd {
+		m.choice("查看日志", m.app.logsUnavailableReason(), func(m *uiModel) tea.Cmd {
 			m.startBusy("正在读取日志")
 			return func() tea.Msg {
 				if m.actions.Logs == nil {
@@ -285,7 +292,7 @@ func (m *uiModel) filesMenu() {
 			}
 		}),
 		m.choice("清理日志、缓存和临时文件", m.cleanupBlock(), uiShow((*uiModel).dataMenu)),
-		m.choice("重新关联日志与历史目录", relinkReason, func(m *uiModel) tea.Cmd {
+		m.choice("重新关联安装器资料目录", relinkReason, func(m *uiModel) tea.Cmd {
 			return m.ask("新安装器目录绝对路径（目录需已存在，可不含原 installer-data）", func(m *uiModel, target string) tea.Cmd {
 				if !filepath.IsAbs(target) {
 					m.err = fmt.Errorf("请输入安装器目录的绝对路径")
@@ -295,9 +302,9 @@ func (m *uiModel) filesMenu() {
 			})
 		}),
 	)
-	m.note = "日志与历史资料：" + m.app.P.Data + "\n运行必需资料：" + m.app.maintenanceRoot()
-	if m.app.S.MaintenanceVersion >= 2 {
-		m.note += "\n安装器和 installer-data 可删除；运行必需资料应保留，历史记录和日志删除后不能找回。"
+	m.note = "安装器资料：" + m.app.P.Data + "\n后台运行数据：" + m.app.P.Runtime
+	if m.app.S.MaintenanceVersion == 3 {
+		m.note += "\ninstaller-data 保存安装器备份、日志与历史；删除不影响已安装服务。后台日志与自动维护资料留在运行目录。插件原入口不备份，解除接入后需重装插件。"
 	} else if m.app.S.Installed {
 		m.note += "\n检测到旧目录布局，请先使用旧程序卸载后重新安装；原件缺失需先补齐。"
 	}
@@ -514,6 +521,18 @@ func (m *uiModel) installComponents() {
 		m.installComponents()
 		return nil
 	})}
+	proxyMark := "[ ] "
+	if m.options.CodexProxy != nil {
+		proxyMark = "[x] "
+	}
+	items = append(items, m.item(proxyMark+"Codex 网络代理（同步 .env 与 IDE）", func(m *uiModel) tea.Cmd {
+		if m.options.CodexProxy != nil {
+			m.options.CodexProxy = nil
+			m.installComponents()
+			return nil
+		}
+		return m.beginCodexProxy(true)
+	}))
 	for _, name := range names {
 		name := name
 		mark := "[ ] "
@@ -571,6 +590,16 @@ func (m *uiModel) installComponents() {
 				description += "\n崩溃后自动重启：开启，最多 5 次；连续协议健康 2 分钟后恢复额度。手动停止和维护期间不自动拉起。"
 			}
 			description += "\n" + m.app.Network.Summary()
+			if m.options.CodexProxy != nil {
+				plan, err := m.app.PlanCodexProxy(*m.options.CodexProxy, m.options.Roots)
+				if err != nil {
+					m.err = err
+					return nil
+				}
+				description += "\n\n" + plan.Summary()
+			} else {
+				description += "\nCodex 网络代理：不修改现有 .env 和 IDE 设置"
+			}
 			for _, name := range m.options.Components {
 				opt := m.options.ComponentOptions[name]
 				if name == "marketplace" {
@@ -888,7 +917,7 @@ func (m *uiModel) finishComponentOptions() tea.Cmd {
 			detail += "\n目标：" + target
 			switch action {
 			case "install":
-				detail += "\n替换此 code-server 的整个插件库；恢复所需的原配置保存在运行数据目录，已是微软源则复用。\n需要手动重启 code-server 后生效，不安装任何插件。卸载时恢复原插件源。"
+				detail += "\n替换此 code-server 的整个插件库；恢复所需的原配置保存在 installer-data，已是微软源则复用。\n需要手动重启 code-server 后生效，不安装任何插件。卸载时恢复原插件源。"
 			case "uninstall":
 				detail += "\n恢复备份中的原插件源；需要重启 code-server 后生效。"
 				if c := m.app.S.Components[name]; c != nil && c.Ownership == "reused" {
@@ -977,7 +1006,7 @@ func (m *uiModel) backupMenu() {
 		if !b.Deleted && !m.app.backupReferenced(b) {
 			prunable = true
 		}
-		items = append(items, m.item(b.ID+" · "+b.Kind+" · "+b.Original, func(m *uiModel) tea.Cmd { m.backupDetails(b); return nil }))
+		items = append(items, m.item(b.ID+" · "+m.app.backupAvailability(b)+" · "+b.Kind+" · "+b.Original, func(m *uiModel) tea.Cmd { m.backupDetails(b); return nil }))
 	}
 	reason := m.mutationBlock()
 	if reason == "" && !prunable {
@@ -1024,9 +1053,9 @@ func (m *uiModel) history() tea.Cmd {
 	}
 }
 func (m *uiModel) backupDetails(b Backup) {
-	detail := fmt.Sprintf("ID：%s\n原路径：%s\n备份：%s\nSHA256：%s\n字节：%d\n引用：%s\n创建：%s", b.ID, b.Original, b.DataPath, b.Hash, b.Size, b.Ref, b.Created.Format("2006-01-02 15:04:05"))
+	detail := fmt.Sprintf("ID：%s\n状态：%s\n原路径：%s\n备份：%s\nSHA256：%s\n字节：%d\n引用：%s\n创建：%s", b.ID, m.app.backupAvailability(b), b.Original, b.DataPath, b.Hash, b.Size, b.Ref, b.Created.Format("2006-01-02 15:04:05"))
 	if m.app.backupReferenced(b) {
-		detail += "\n用途：当前恢复所需原件，保存在运行数据目录，不应作为缓存删除。"
+		detail += "\n用途：恢复修改前的配置，保存在 installer-data；删除不影响当前运行，但无法再恢复原配置。"
 	} else {
 		detail += "\n用途：历史备份，删除后不影响当前运行，但不能再恢复此版本。"
 	}
@@ -1039,7 +1068,7 @@ func (m *uiModel) backupDetails(b Backup) {
 			reason = ""
 		}
 		if b.Deleted {
-			reason = "备份已删除，仅保留历史记录"
+			reason = "备份内容已删除，无法校验或恢复"
 		} else if _, e := os.Stat(b.DataPath); e != nil && action != "delete" {
 			reason = "备份内容缺失或不可读"
 		}
@@ -1047,15 +1076,7 @@ func (m *uiModel) backupDetails(b Backup) {
 			reason = "仍用于恢复；如需放弃恢复，请使用强制删除"
 		}
 		if action == "restore" && m.app.backupReferenced(b) {
-			bound := false
-			for _, binding := range m.app.S.Bindings {
-				if binding.BackupID == b.ID {
-					bound = true
-				}
-			}
-			if !bound {
-				reason = "备份仍被组件或回滚记录引用，请通过对应维护操作恢复"
-			}
+			reason = "备份仍被组件或配置引用，请通过对应维护操作恢复"
 		}
 		items = append(items, m.choice(label, reason, func(m *uiModel) tea.Cmd { return m.backupConfirm(action, b.ID, false) }))
 	}
@@ -1077,7 +1098,7 @@ func (m *uiModel) dataMenu() {
 	items := []uiItem{}
 	for _, target := range []string{"logs", "cache", "tmp"} {
 		target := target
-		label := map[string]string{"logs": "清理日志", "cache": "清理无引用缓存", "tmp": "清理已结束操作的临时文件"}[target]
+		label := map[string]string{"logs": "清理安装器日志", "cache": "清理无引用缓存", "tmp": "清理已结束操作的临时文件"}[target]
 		items = append(items, m.item(label, func(m *uiModel) tea.Cmd {
 			return m.dataConfirm("clean", target)
 		}))
@@ -1087,7 +1108,7 @@ func (m *uiModel) dataMenu() {
 	m.resultTo = uiShow((*uiModel).dataMenu)
 }
 func (m *uiModel) dataConfirm(action, target string) tea.Cmd {
-	detail := "重新关联日志与历史目录\n新安装器目录：" + target + "\n仅更改可选档案位置；运行必需资料保留在已安装程序的数据目录。新目录可以为空，旧日志和历史不会自动搬移。"
+	detail := "重新关联安装器资料目录\n新安装器目录：" + target + "\n更改安装器资料位置；后台数据和日志保持原位置。新目录可以为空，备份与历史不会自动搬移，未复制的备份将无法用于恢复。"
 	if action == "clean" {
 		detail = "清理日志与历史文件\n目标：" + filepath.Join(m.app.P.Data, target)
 	}
@@ -1300,6 +1321,9 @@ func (m *uiModel) View() string {
 		}
 	default:
 		if strings.HasPrefix(m.title, "Codex Background") {
+			if m.startupNotice != "" {
+				b.WriteString(uiPlain(m.startupNotice) + "\n\n")
+			}
 			status := "未安装"
 			if m.app.S.Installed {
 				status = "已安装 · " + m.app.S.Backend
@@ -1307,7 +1331,7 @@ func (m *uiModel) View() string {
 			b.WriteString(status + "\n" + fmt.Sprintf("主机 %s · systemd=%v · container=%v\n", m.inventory.Host, m.inventory.Systemd, m.inventory.Container))
 			if m.app.S.Installed {
 				b.WriteString(uiPlain(m.runtimeSummary()) + "\n")
-				b.WriteString(uiPlain("运行必需资料 "+m.app.maintenanceRoot()+"\n日志与历史 "+m.app.P.Data) + "\n")
+				b.WriteString(uiPlain("后台运行数据 "+m.app.P.Runtime+"\n安装器资料 "+m.app.P.Data) + "\n")
 				for _, warning := range m.app.maintenanceWarnings() {
 					b.WriteString(uiError.Render(uiPlain(warning)) + "\n")
 				}

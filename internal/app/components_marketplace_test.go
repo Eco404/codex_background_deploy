@@ -190,6 +190,39 @@ func TestMarketplaceDeletedBackupPreventsFalseRecovery(t *testing.T) {
 	}
 }
 
+func TestMarketplaceRuntimeChecksSurviveInstallerRemoval(t *testing.T) {
+	a, inv, original := marketplaceFixture(t, fixtureOpenGallery)
+	c := marketplaceInstallFixture(t, a, inv)
+	before := engineRead(t, inv.CodeServerProduct)
+	if err := os.RemoveAll(a.P.Installer); err != nil {
+		t.Fatal(err)
+	}
+	a.RuntimeProcess = true
+	if err := a.checkMarketplace(c); err != nil {
+		t.Fatalf("configured source should remain usable without recovery data: %v", err)
+	}
+	if err := a.applyMarketplace(context.Background(), c); err != nil {
+		t.Fatalf("unchanged source should not require recovery data: %v", err)
+	}
+	if engineRead(t, inv.CodeServerProduct) != before {
+		t.Fatal("runtime check rewrote configured source")
+	}
+	// Resetting the product requires proving its original gallery before any
+	// rewrite. Missing installer originals must not be guessed or recreated.
+	if err := os.WriteFile(inv.CodeServerProduct, []byte(original), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.applyMarketplace(context.Background(), c); err == nil {
+		t.Fatal("reset source was rewritten without recovery evidence")
+	}
+	if engineRead(t, inv.CodeServerProduct) != original {
+		t.Fatal("missing recovery data should leave reset source unchanged")
+	}
+	if _, err := os.Stat(a.P.Installer); !os.IsNotExist(err) {
+		t.Fatalf("runtime recreated deleted installer: %v", err)
+	}
+}
+
 func TestMarketplaceExistingOfficialSourceIsReusedAndLeftUntouched(t *testing.T) {
 	a, inv, original := marketplaceFixture(t, microsoftGallery)
 	c := marketplaceInstallFixture(t, a, inv)

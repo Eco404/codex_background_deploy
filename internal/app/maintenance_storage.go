@@ -9,12 +9,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// This directory is part of the installation, never disposable installer data.
-func (a *App) maintenanceRoot() string { return filepath.Join(a.P.Runtime, "maintenance") }
-func (a *App) hasPending() bool        { return hasPending(a.maintenanceRoot()) }
+// Working files follow the actor. Durable deployment state stays in Runtime;
+// installer recovery originals and journals are disposable installer materials.
+func (a *App) maintenanceRoot() string {
+	if a.RuntimeProcess {
+		return filepath.Join(a.P.Runtime, "maintenance")
+	}
+	return a.P.Data
+}
 
 func (a *App) checkLayout() error {
-	if a.S.MaintenanceVersion != 2 {
+	if a.S.MaintenanceVersion != 3 {
 		return errors.New("此部署使用旧目录布局；请先用旧版程序卸载，再安装新版，不支持自动迁移目录布局")
 	}
 	return nil
@@ -24,7 +29,7 @@ func (a *App) artifactsAvailable() bool {
 	return checkParents(a.P.Data) == nil && directoryExists(a.P.Data) && unix.Access(a.P.Data, unix.W_OK|unix.X_OK) == nil
 }
 
-// Only explicit installation/download/relink operations create optional files.
+// Explicit installation/download/relink operations and installer startup create optional files.
 // A deleted installer directory is never silently recreated by a running service.
 func (a *App) ensureArtifacts() error {
 	if err := checkParents(a.P.Data); err != nil {
@@ -37,8 +42,12 @@ func (a *App) ensureArtifacts() error {
 	if Within(root, a.P.Runtime) || Within(a.P.Runtime, a.P.Data) {
 		return errors.New("安装器资料目录不能包含运行目录，也不能放在运行目录内")
 	}
-	for _, n := range []string{"backups", "logs", "cache", "tmp", "history", "reports"} {
-		if err := os.MkdirAll(filepath.Join(a.P.Data, n), 0700); err != nil {
+	for _, n := range []string{"backups", "logs", "cache", "tmp", "history", "reports", "transactions", "releases"} {
+		path := filepath.Join(a.P.Data, n)
+		if err := checkParents(path); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(path, 0700); err != nil {
 			return err
 		}
 	}

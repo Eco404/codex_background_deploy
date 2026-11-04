@@ -205,8 +205,8 @@ func TestRuntimeSocketRecoveryOldBootAndGeneration(t *testing.T) {
 	}
 	// A host reboot can reuse both PID and start ticks. Boot identity prevents
 	// confusing the current unrelated process with the recorded former owner.
-	proof.Supervisor.PID, proof.Supervisor.Start, proof.Supervisor.BootID = os.Getpid(), start, "previous-boot"
-	proof.Child = runtimeChild{PID: os.Getpid(), Start: start, BootID: "previous-boot"}
+	proof.Supervisor.PID, proof.Supervisor.Start, proof.Supervisor.BootID = os.Getpid(), start, "00000000-0000-4000-8000-000000000001"
+	proof.Child = runtimeChild{PID: os.Getpid(), Start: start, BootID: "00000000-0000-4000-8000-000000000001"}
 	writeRecoveryProof(t, a, proof)
 	before, _ := os.ReadFile(a.runtimeSocketOwnershipFile())
 	if err := a.recordRuntimeSocketOwnership("old-generation", proof.Child, nil); !errors.Is(err, errRuntimeSuperseded) {
@@ -221,6 +221,122 @@ func TestRuntimeSocketRecoveryOldBootAndGeneration(t *testing.T) {
 	}
 	if _, err := os.Lstat(a.P.Socket); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("previous boot socket remains: %v", err)
+	}
+}
+
+func TestRuntimeSocketRecoveryDeviceChangeRequiresHostBoot(t *testing.T) {
+	for _, mode := range []string{"direct", "entry", "target", "both", "lost_target"} {
+		for _, changedBoot := range []bool{false, true} {
+			name := mode + "/same_boot"
+			if changedBoot {
+				name = mode + "/old_boot"
+			}
+			t.Run(name, func(t *testing.T) {
+				a, listener, proof := recoverySocketFixture(t, mode != "direct")
+				listener.Close()
+				if changedBoot {
+					proof.Supervisor.BootID, proof.Child.BootID = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001"
+				}
+				// Alter only the saved device number to simulate a mount whose
+				// device number changed after reboot. Actual inode/ctime are intact.
+				if mode != "target" {
+					proof.Entry.Device++
+				}
+				if mode == "target" || mode == "both" {
+					proof.Target.Device++
+				}
+				if mode == "lost_target" {
+					if err := os.Remove(proof.TargetPath); err != nil {
+						t.Fatal(err)
+					}
+				}
+				writeRecoveryProof(t, a, proof)
+				before := readRestartControl(t, a)
+				err := recoverFixtureSocket(t, a)
+				if changedBoot {
+					if err != nil {
+						t.Fatalf("same recorded socket failed across boot: %v", err)
+					}
+					if _, err := os.Lstat(a.P.Socket); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("old socket entry retained: %v", err)
+					}
+					if proof.Target != nil {
+						if _, err := os.Lstat(proof.TargetPath); !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("old socket target retained: %v", err)
+						}
+					}
+				} else {
+					if err == nil {
+						t.Fatal("same-boot device change accepted")
+					}
+					if _, err := os.Lstat(a.P.Socket); err != nil {
+						t.Fatal("unverified socket entry removed")
+					}
+				}
+				after := readRestartControl(t, a)
+				if after.Generation != before.Generation || after.Retries != before.Retries || after.Status != before.Status || after.Desired != before.Desired || after.Launch != before.Launch || !after.NextRetry.Equal(before.NextRetry) {
+					t.Fatal("socket cleanup changed runtime intent or retry allowance")
+				}
+			})
+		}
+	}
+}
+
+func TestRuntimeSocketRecoveryCrossBootStillRejectsReplacementAndLiveSocket(t *testing.T) {
+	for _, mode := range []string{"entry_inode", "entry_ctime", "target_inode", "target_ctime", "target_mode", "target_uid", "new_target_socket", "new_link", "active_listener", "invalid_boot", "invalid_boot_unchanged_device"} {
+		t.Run(mode, func(t *testing.T) {
+			a, listener, proof := recoverySocketFixture(t, true)
+			if mode != "active_listener" {
+				listener.Close()
+			}
+			proof.Supervisor.BootID, proof.Child.BootID = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001"
+			if mode != "invalid_boot_unchanged_device" {
+				proof.Entry.Device++
+				proof.Target.Device++
+			}
+			switch mode {
+			case "invalid_boot", "invalid_boot_unchanged_device":
+				proof.Supervisor.BootID, proof.Child.BootID = "invalid-boot", "invalid-boot"
+			case "entry_inode":
+				proof.Entry.Inode++
+			case "entry_ctime":
+				proof.Entry.CTime.Nsec++
+			case "target_inode":
+				proof.Target.Inode++
+			case "target_ctime":
+				proof.Target.CTime.Nsec++
+			case "target_mode":
+				proof.Target.Mode ^= 0100
+			case "target_uid":
+				proof.Target.UID++
+			case "new_target_socket":
+				if err := os.Remove(proof.TargetPath); err != nil {
+					t.Fatal(err)
+				}
+				replacement, err := net.ListenUnix("unix", &net.UnixAddr{Name: proof.TargetPath, Net: "unix"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				replacement.SetUnlinkOnClose(false)
+				replacement.Close()
+			case "new_link":
+				if err := os.Remove(a.P.Socket); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(proof.TargetPath, a.P.Socket); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeRecoveryProof(t, a, proof)
+			if err := recoverFixtureSocket(t, a); err == nil {
+				t.Fatal("cross-boot recovery accepted replaced or active socket")
+			}
+			for _, path := range []string{a.P.Socket, proof.TargetPath} {
+				if _, err := os.Lstat(path); err != nil {
+					t.Fatalf("unverified object removed: %s: %v", path, err)
+				}
+			}
+		})
 	}
 }
 

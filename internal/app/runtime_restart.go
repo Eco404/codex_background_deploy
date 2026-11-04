@@ -243,11 +243,19 @@ func (a *App) runSupervisedCodex(ctx context.Context, generation, codexPath, cod
 	// Wait, so a Go thread retirement cannot accidentally kill a healthy Codex.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	if err := a.prepareRuntimeEnvironment(); err != nil {
+		return runtimeExit{}, false, runtimeStartupCause("runtime_temp_unavailable", err)
+	}
 	log := a.RuntimeLog("app-server")
 	defer log.Close()
 	cmd := exec.Command(codexPath, "app-server", "--listen", "unix://"+a.P.Socket)
 	cmd.Dir = runtimeHome
-	cmd.Env = append(runtimeEnv(runtimeHome, codexHome), "PWD="+cmd.Dir)
+	cmd.Env = a.serviceEnvironment(runtimeHome, codexHome, map[string]string{"PWD": cmd.Dir})
+	var envErr error
+	cmd.Env, envErr = a.CodexProxyEnvironment(cmd.Env)
+	if envErr != nil {
+		return runtimeExit{}, false, runtimeStartupCause("proxy_configuration_failed", envErr)
+	}
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL}
 	cmd.WaitDelay = time.Second

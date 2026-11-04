@@ -60,7 +60,7 @@ func TestUIRetryStopAndFailedStartUseExplicitNormalConfirmation(t *testing.T) {
 			if state == "retrying" {
 				action, label = "stop", "停止"
 			}
-			m := &uiModel{ctx: context.Background(), app: &App{S: State{MaintenanceVersion: 2, Installed: true}}, inventory: Inventory{ServiceState: state}}
+			m := &uiModel{ctx: context.Background(), app: &App{S: State{MaintenanceVersion: 3, Installed: true}}, inventory: Inventory{ServiceState: state}}
 			m.actions.Service = func(_ context.Context, got string, force bool) error {
 				called = true
 				if got != action || force {
@@ -89,7 +89,7 @@ func TestUIRetryStopAndFailedStartUseExplicitNormalConfirmation(t *testing.T) {
 }
 
 func TestUICodexAppRequiresReadyCoreDuringRecovery(t *testing.T) {
-	m := &uiModel{app: &App{P: Paths{Data: t.TempDir()}, S: State{MaintenanceVersion: 2, Installed: true}}, component: "codexapp"}
+	m := &uiModel{app: &App{P: Paths{Data: t.TempDir()}, S: State{MaintenanceVersion: 3, Installed: true}}, component: "codexapp"}
 	for _, state := range []string{"starting", "retrying", "exhausted", "failed", "stopped", "stopping", "stop_failed", "maintenance"} {
 		m.inventory.ServiceState = state
 		if m.componentInstallBlock("codexapp", false) == "" || m.componentActionBlock("configure") == "" {

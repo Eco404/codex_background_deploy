@@ -11,7 +11,10 @@ import (
 	"syscall"
 )
 
-type replacementRecord struct{ Target, Temporary string }
+type replacementRecord struct {
+	Target, Temporary string
+	Symlink           bool `json:",omitempty"`
+}
 
 // Write-ahead record covers the short-lived adjacent-file exception. The caller
 // holds the management lock, so a later operation can safely clean an interrupted write.
@@ -28,7 +31,7 @@ func (a *App) replaceReader(path string, src io.Reader, mode os.FileMode) error 
 	id := ID()
 	tmp := filepath.Join(filepath.Dir(path), ".codex-bg-replace-"+id)
 	record := filepath.Join(a.maintenanceRoot(), "transactions", "replacements", id+".json")
-	raw, _ := json.Marshal(replacementRecord{path, tmp})
+	raw, _ := json.Marshal(replacementRecord{Target: path, Temporary: tmp})
 	if e := AtomicWrite(record, raw, 0600); e != nil {
 		return e
 	}
@@ -118,7 +121,11 @@ func (a *App) cleanupReplacements() error {
 			return e
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || int(st.Uid) != os.Getuid() || !info.Mode().IsRegular() {
+		validType := info.Mode().IsRegular()
+		if r.Symlink {
+			validType = info.Mode()&os.ModeSymlink != 0
+		}
+		if !ok || int(st.Uid) != os.Getuid() || !validType {
 			return fmt.Errorf("临时文件归属变化，保留 %s", r.Temporary)
 		}
 		if e = os.Remove(r.Temporary); e != nil {

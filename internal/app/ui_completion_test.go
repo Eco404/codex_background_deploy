@@ -78,7 +78,7 @@ func TestUIDeploymentCompletionRefreshesHome(t *testing.T) {
 					if fail {
 						return fmt.Errorf("deployment failed")
 					}
-					m.app.S.MaintenanceVersion = 2
+					m.app.S.MaintenanceVersion = 3
 					m.app.S.Installed, m.app.S.Backend = true, "systemd"
 					return nil
 				}

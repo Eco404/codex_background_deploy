@@ -53,7 +53,7 @@ func (p *uiProgress) Write(b []byte) (int, error) {
 		}
 	}
 	if p.app != nil {
-		log := p.app.RuntimeLog("installer")
+		log := p.app.InstallerLog("installer")
 		_, _ = log.Write([]byte(s))
 		_ = log.Close()
 	}

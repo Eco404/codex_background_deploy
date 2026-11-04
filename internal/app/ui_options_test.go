@@ -78,7 +78,7 @@ func TestUIServiceActionsFollowDetectedState(t *testing.T) {
 	for _, state := range []string{"running", "starting", "retrying", "stopped", "stopping", "stop_failed", "exhausted", "failed", "maintenance", "unknown"} {
 		t.Run(state, func(t *testing.T) {
 			m := &uiModel{app: &App{}, inventory: Inventory{ServiceState: state}}
-			m.app.S.MaintenanceVersion = 2
+			m.app.S.MaintenanceVersion = 3
 			m.app.S.Installed = true
 			m.serviceMenu()
 			startBlocked := state == "running" || state == "starting" || state == "retrying" || state == "maintenance" || state == "stopping" || state == "stop_failed"
@@ -104,7 +104,7 @@ func TestUIComponentsRespectRegistrationDependenciesAndCapabilities(t *testing.T
 	if uiFind(t, m, "安装 / 复用").disabled == "" {
 		t.Fatal("CodexApp install before core enabled")
 	}
-	m.app.S.MaintenanceVersion = 2
+	m.app.S.MaintenanceVersion = 3
 	m.app.S.Installed = true
 	m.app.S.Components = map[string]*Component{"node": {Status: "installed", Ownership: "managed", Path: "/node"}, "codexapp": {Status: "available", Options: map[string]string{"node": "/node/bin/node"}}}
 	m.component = "node"
@@ -141,7 +141,7 @@ func TestUIComponentsRespectRegistrationDependenciesAndCapabilities(t *testing.T
 func TestUIPendingTransactionDisablesMutationsWithoutDependingOnArchives(t *testing.T) {
 	root := t.TempDir()
 	m := &uiModel{app: &App{P: Paths{Runtime: filepath.Join(root, "runtime"), Data: filepath.Join(root, "missing")}}}
-	m.app.S.MaintenanceVersion = 2
+	m.app.S.MaintenanceVersion = 3
 	m.app.S.Installed = true
 	m.deploymentMenu()
 	if uiFind(t, m, "更新核心").disabled != "" || uiFind(t, m, "回滚核心").disabled == "" {

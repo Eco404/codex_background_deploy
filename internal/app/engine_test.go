@@ -59,32 +59,28 @@ func engineExtension(t *testing.T, a *App) Extension {
 
 func TestEngineBackupOwnershipAndForcedDeletionDegradesRecovery(t *testing.T) {
 	a := engineApp(t)
-	ex := engineExtension(t, a)
-	if e := a.Attach(context.Background(), ex); e != nil {
-		t.Fatal(e)
+	path := filepath.Join(a.P.Home, "component-config")
+	engineFile(t, path, "original configuration")
+	backup, err := a.BackupFile(path, "component-config", "component:test")
+	if err != nil {
+		t.Fatal(err)
 	}
-	bind := a.S.Bindings[0]
-	if e := a.DeleteBackup(bind.BackupID, false); e == nil {
+	a.S.Components["test"] = &Component{Backups: []string{backup.ID}}
+	if e := a.DeleteBackup(backup.ID, false); e == nil {
 		t.Fatal("referenced backup deleted without force")
 	}
-	if e := a.DeleteBackup(bind.BackupID, true); e != nil {
+	if e := a.DeleteBackup(backup.ID, true); e != nil {
 		t.Fatal(e)
 	}
-	if !hasString(a.S.RecoveryMissing, bind.BackupID) {
+	if !hasString(a.S.RecoveryMissing, backup.ID) {
 		t.Fatal("missing recovery not recorded")
 	}
-	b, e := a.ReadBackup(bind.BackupID)
+	b, e := a.ReadBackup(backup.ID)
 	if e != nil || !b.Deleted {
 		t.Fatalf("missing tombstone: %+v %v", b, e)
 	}
-	if e := a.VerifyBackup(bind.BackupID); e == nil {
+	if e := a.VerifyBackup(backup.ID); e == nil {
 		t.Fatal("deleted backup claims recoverable")
-	}
-	if e := a.DetachRoot(context.Background(), ex.Root); e == nil {
-		t.Fatal("detach deleted runtime dependency with no original")
-	}
-	if !strings.Contains(engineRead(t, ex.Entry), Marker) {
-		t.Fatal("hook changed despite missing restore material")
 	}
 }
 func TestEngineAtomicReplacementFailureLeavesOriginal(t *testing.T) {
@@ -115,7 +111,7 @@ func TestEngineAtomicReplacementFailureLeavesOriginal(t *testing.T) {
 		}
 	}
 }
-func TestEngineKnownHookUpgradeKeepsBothOriginals(t *testing.T) {
+func TestEngineKnownHookUpgradeDoesNotBackUpExtension(t *testing.T) {
 	a := engineApp(t)
 	ex := engineExtension(t, a)
 	if e := a.Attach(context.Background(), ex); e != nil {
@@ -126,28 +122,21 @@ func TestEngineKnownHookUpgradeKeepsBothOriginals(t *testing.T) {
 	if e := a.Attach(context.Background(), ex); e != nil {
 		t.Fatal(e)
 	}
-	if len(a.S.Bindings) != 1 || a.S.Bindings[0].BackupID == first.BackupID {
-		t.Fatal("upgrade did not acquire a new original")
+	if len(a.S.Bindings) != 1 || a.S.Bindings[0].ID == first.ID {
+		t.Fatal("upgrade did not replace the binding without a backup")
 	}
-	old, e := a.ReadBackup(first.BackupID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if old.Ref != "" || engineRead(t, old.DataPath) != "original-v1" {
-		t.Fatal("historical backup lost")
-	}
-	current, e := a.ReadBackup(a.S.Bindings[0].BackupID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if engineRead(t, current.DataPath) != "original-v2" {
-		t.Fatal("wrong new original")
+	backups, err := a.Backups()
+	if err != nil || len(backups) != 0 {
+		t.Fatalf("extension originals must not be backed up: %+v %v", backups, err)
 	}
 	if e := a.DetachRoot(context.Background(), ex.Root); e != nil {
 		t.Fatal(e)
 	}
-	if engineRead(t, ex.Entry) != "original-v2" {
-		t.Fatal("restored older extension binary")
+	if _, err := os.Lstat(ex.Entry); !os.IsNotExist(err) {
+		t.Fatal("detach did not remove only its wrapper")
+	}
+	if _, err := os.Stat(ex.Directory); err != nil {
+		t.Fatal("detach removed the extension directory")
 	}
 }
 func TestEngineUnknownManagedMarkerRefused(t *testing.T) {
@@ -213,7 +202,7 @@ func TestEngineRelinkChangesOnlyOptionalDirectory(t *testing.T) {
 	if e := a.Attach(context.Background(), ex); e != nil {
 		t.Fatal(e)
 	}
-	oldMaintenance := a.maintenanceRoot()
+	oldRuntime := a.P.Runtime
 	target := filepath.Join(a.P.Home, "replacement")
 	if e := os.MkdirAll(filepath.Join(target, "installer-data"), 0700); e != nil {
 		t.Fatal(e)
@@ -221,11 +210,11 @@ func TestEngineRelinkChangesOnlyOptionalDirectory(t *testing.T) {
 	if e := a.DataAction(context.Background(), "relink", target); e != nil {
 		t.Fatal(e)
 	}
-	if a.P.Data != filepath.Join(target, "installer-data") || a.maintenanceRoot() != oldMaintenance {
-		t.Fatal("relink changed required directory or failed to update optional directory")
+	if a.P.Data != filepath.Join(target, "installer-data") || a.P.Runtime != oldRuntime {
+		t.Fatal("relink changed runtime directory or failed to update installer directory")
 	}
-	if e := a.VerifyBackup(a.S.Bindings[0].BackupID); e != nil {
-		t.Fatal(e)
+	if hash, err := Hash(ex.Entry); err != nil || hash != a.S.Bindings[0].Hash {
+		t.Fatalf("relink changed the active extension entry: %v", err)
 	}
 }
 func TestEngineServiceFailureRollsBackPreparedFiles(t *testing.T) {
