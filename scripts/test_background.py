@@ -325,10 +325,10 @@ def request(process, method, params=None, request_id=1, timeout=15):
     raise TimeoutError(method)
 
 
-def connect(entry, name):
+def connect(entry, name, overrides=()):
     error_log = (ROOT / f"{name}.stderr.log").open("wb")
     process = subprocess.Popen(
-        [str(entry), "app-server", "--stdio"],
+        [str(entry), *overrides, "app-server", "--stdio"],
         cwd=ROOT,
         env=ENV,
         stdin=subprocess.PIPE,
@@ -392,6 +392,19 @@ try:
         request_id=2,
     )
     thread_id = thread["thread"]["id"]
+    check("health-first backend preserves IDE originator", thread["thread"]["originator"] == "codex_vscode")
+    peer = connect(first_entry, "parallel", ("-c", "features.code_mode_host=false"))
+    peer_thread = request(peer, "thread/start", {"cwd": str(ROOT)}, request_id=2)
+    first_read = request(first, "thread/read", {"threadId": thread_id}, request_id=20)
+    peer_read = request(peer, "thread/read", {"threadId": peer_thread["thread"]["id"]}, request_id=20)
+    check("parallel clients sharing request IDs get their own threads",
+          first_read["thread"]["id"] == thread_id
+          and peer_read["thread"]["id"] == peer_thread["thread"]["id"]
+          and peer_thread["thread"]["id"] != thread_id)
+    peer.stdin.close()
+    peer.wait(timeout=5)
+    check("closing one parallel client preserves the other connection",
+          peer.returncode == 0 and request(first, "thread/read", {"threadId": thread_id}, request_id=21)["thread"]["id"] == thread_id)
     request(
         first,
         "turn/start",
@@ -442,6 +455,15 @@ try:
     )
     second.stdin.close()
     second.wait(timeout=5)
+    audit_text = "".join(p.read_text() for p in (RUNTIME / "logs").glob("bridge-????-??-??.log"))
+    audit = [json.loads(line) for line in audit_text.splitlines() if line.strip()]
+    check("parallel clients have distinct audit connection IDs",
+          len({r["connection_id"] for r in audit if "connection_id" in r}) >= 3)
+    check("startup differences are recorded without refusing the client",
+          any(r.get("event") == "startup_difference"
+              and r.get("difference", {}).get("name") == "features.code_mode_host"
+              and r.get("action") == "continue" for r in audit))
+    check("audit excludes model prompt and response bodies", "LOCAL_BACKGROUND_COMPLETED" not in audit_text)
     binding = state()["bindings"][0]["id"]
     check(
         "binding records observed connection",

@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -298,65 +300,199 @@ func (discardCloser) Close() error { return nil }
 
 type rotatingLog struct {
 	mu              sync.Mutex
-	path, root      string
+	root            string
 	statePath, name string
 	createRoot      bool
+	now             func() time.Time
+	cleanedPath     string
+	dropped         atomic.Uint64
 }
 
+const logRetainedFiles = 7
+const logRetainedDays = 7
+
+// DroppedWrites includes unavailable storage and contention.
+func (l *rotatingLog) DroppedWrites() uint64 { return l.dropped.Load() }
+
 func (l *rotatingLog) Write(b []byte) (int, error) {
-	l.mu.Lock()
+	if len(b) == 0 {
+		return 0, nil
+	}
+	// Lock contention and write errors must not propagate to child output.
+	if !l.mu.TryLock() {
+		l.dropped.Add(1)
+		return len(b), nil
+	}
 	defer l.mu.Unlock()
+	if !l.append(b) {
+		l.dropped.Add(1)
+	}
+	return len(b), nil
+}
+
+func (l *rotatingLog) append(b []byte) bool {
 	if l.statePath != "" {
 		if raw, e := os.ReadFile(l.statePath); e == nil {
 			var state State
 			if json.Unmarshal(raw, &state) == nil && filepath.IsAbs(state.Installer) {
 				l.root = filepath.Join(state.Installer, "installer-data", "logs")
-				l.path = filepath.Join(l.root, l.name+".log")
 			}
 		}
 	}
 	if err := checkParents(l.root); err != nil {
-		return len(b), nil
+		return false
 	}
 	if l.createRoot {
 		if err := os.MkdirAll(l.root, 0700); err != nil {
-			return len(b), nil
+			return false
 		}
 	}
-	if _, e := os.Stat(l.root); e != nil {
-		return len(b), nil
+	// Lock the directory instead of leaving lock files behind. Every writer
+	// uses a separate descriptor, including writers in the same process.
+	dir, err := os.Open(l.root)
+	if err != nil {
+		return false
 	}
-	if s, e := os.Stat(l.path); e == nil && s.Size() > 2<<20 {
-		os.Remove(l.path + ".1")
-		_ = os.Rename(l.path, l.path+".1")
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return false
 	}
-	f, e := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if e != nil {
-		return len(b), nil
+	defer syscall.Flock(int(dir.Fd()), syscall.LOCK_UN)
+	now := time.Now()
+	if l.now != nil {
+		now = l.now()
 	}
+	path := filepath.Join(l.root, l.name+"-"+now.Format("2006-01-02")+".log")
+	_, statErr := os.Lstat(path)
+	if path != l.cleanedPath || os.IsNotExist(statErr) {
+		if err := l.prune(now, filepath.Base(path)); err != nil {
+			return false
+		}
+		l.cleanedPath = path
+	}
+	// A FIFO or link must not turn optional logging into a blocked writer.
+	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_APPEND|syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
-	// Logs are optional. Propagating a full-disk or I/O error would close an
-	// exec output pipe and can terminate the child on its next write.
-	_, _ = f.Write(b)
-	return len(b), nil
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	n, err := f.Write(b)
+	return err == nil && n == len(b)
 }
+
+// prune touches only this stream's dated files and its two former log names.
+// Dates use the local calendar; undated files use their modification date.
+// The caller holds the directory lock. Current reserves a slot before creation.
+func (l *rotatingLog) prune(now time.Time, current string) error {
+	entries, err := os.ReadDir(l.root)
+	if err != nil {
+		return err
+	}
+	type logFile struct{ name, date string }
+	today := now.Format("2006-01-02")
+	firstDate := now.AddDate(0, 0, 1-logRetainedDays).Format("2006-01-02")
+	var files []logFile
+	if current != "" {
+		files = append(files, logFile{current, today})
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == current || !entry.Type().IsRegular() {
+			continue
+		}
+		date := ""
+		switch name {
+		case l.name + ".log", l.name + ".log.1":
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			date = info.ModTime().In(now.Location()).Format("2006-01-02")
+		default:
+			if !strings.HasPrefix(name, l.name+"-") || !strings.HasSuffix(name, ".log") {
+				continue
+			}
+			date = strings.TrimSuffix(strings.TrimPrefix(name, l.name+"-"), ".log")
+			if _, err := time.Parse("2006-01-02", date); err != nil {
+				continue
+			}
+		}
+		if date < firstDate || date > today {
+			if err := os.Remove(filepath.Join(l.root, name)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			continue
+		}
+		files = append(files, logFile{name, date})
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].date != files[j].date {
+			return files[i].date > files[j].date
+		}
+		if files[i].name == current || files[j].name == current {
+			return files[i].name == current
+		}
+		return files[i].name < files[j].name
+	})
+	for i := logRetainedFiles; i < len(files); i++ {
+		path := filepath.Join(l.root, files[i].name)
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// pruneLogs also expires inactive streams without creating directories or logs.
+// It shares the writers' nonblocking lock so cleanup never waits on log output.
+func pruneLogs(root string, now time.Time, names ...string) error {
+	if err := checkParents(root); err != nil {
+		return err
+	}
+	dir, err := os.Open(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(dir.Fd()), syscall.LOCK_UN)
+	var failures []error
+	for _, name := range names {
+		log := rotatingLog{root: root, name: name}
+		if err := log.prune(now, ""); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
 func (l *rotatingLog) Close() error { return nil }
 func (a *App) RuntimeLog(name string) io.WriteCloser {
-	if filepath.Base(name) != name || name == "." {
+	if filepath.Base(name) != name || name == "." || name == ".." || name == "" {
 		return discardCloser{io.Discard}
 	}
 	root := filepath.Join(a.P.Runtime, "logs")
-	return &rotatingLog{path: filepath.Join(root, name+".log"), root: root, name: name, createRoot: true}
+	return &rotatingLog{root: root, name: name, createRoot: true}
 }
 
 // InstallerLog never recreates optional archives from an active operation.
 // The installer startup or a newly confirmed operation prepares them first.
 func (a *App) InstallerLog(name string) io.WriteCloser {
-	if filepath.Base(name) != name || name == "." {
+	if filepath.Base(name) != name || name == "." || name == ".." || name == "" {
 		return discardCloser{io.Discard}
 	}
 	root := filepath.Join(a.P.Data, "logs")
-	return &rotatingLog{path: filepath.Join(root, name+".log"), root: root, statePath: a.P.StateFile(), name: name}
+	return &rotatingLog{root: root, statePath: a.P.StateFile(), name: name}
 }
 func (a *App) event(kind, message string) {
 	l := a.InstallerLog("operations")

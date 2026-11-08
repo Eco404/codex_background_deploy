@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -16,7 +17,8 @@ import (
 func (a *App) PrepareInstallerStartup() (string, error) {
 	state, err := os.Lstat(a.P.StateFile())
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil // Discovery before the first installation stays read-only.
+		// Expire existing installer logs without creating an installation.
+		return a.installerLogCleanupNotice(), nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("无法检查已绑定的安装器目录：%w", err)
@@ -77,5 +79,12 @@ func (a *App) PrepareInstallerStartup() (string, error) {
 	if created {
 		notice = "已按保存的绑定路径重新创建安装器资料目录：" + a.P.Data + "。已删除的备份、索引和安装日志不会恢复。"
 	}
-	return notice, nil
+	return strings.TrimSpace(notice + "\n" + a.installerLogCleanupNotice()), nil
+}
+
+func (a *App) installerLogCleanupNotice() string {
+	if err := pruneLogs(filepath.Join(a.P.Data, "logs"), time.Now(), "installer", "operations"); err != nil {
+		return "部分过期安装日志暂未清理：" + err.Error()
+	}
+	return ""
 }

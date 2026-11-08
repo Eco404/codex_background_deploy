@@ -28,7 +28,8 @@ func restartFixture(t *testing.T, script string, enabled bool) (*App, string, ru
 	if _, err := a.updateRuntimeControl("initial", func(c *runtimeControl) error { c.Generation = "fixture"; c.Launch = true; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	p := runtimeRestartPolicy{poll: time.Millisecond, healthInterval: 5 * time.Millisecond, stable: 50 * time.Millisecond, backoff: func(int) time.Duration { return 5 * time.Millisecond }, health: func(context.Context) error { return errors.New("not ready") }}
+	help := "--listen unix://socket"
+	p := runtimeRestartPolicy{poll: time.Millisecond, healthInterval: 5 * time.Millisecond, stable: 50 * time.Millisecond, backoff: func(int) time.Duration { return 5 * time.Millisecond }, health: func(context.Context) error { return errors.New("not ready") }, launchHelp: &help}
 	return a, cli, p
 }
 

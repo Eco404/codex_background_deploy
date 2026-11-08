@@ -81,6 +81,7 @@ func (a *App) Logs() string {
 			text.WriteByte('\n')
 		}
 		fmt.Fprintf(&text, "%s目录：%s\n", logs.label, logs.dir)
+		text.WriteString("按本机日期分文件，每类最多保留 7 份，且仅保留当天及前 6 天；单文件不设大小上限。\n")
 		if logs.unavailable != "" {
 			text.WriteString(logs.unavailable + "\n")
 		}

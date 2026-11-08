@@ -140,7 +140,7 @@ func TestComponentsDetachedCodexAppSurvivesCallerAndRestarts(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(root, "process.json")); !os.IsNotExist(err) {
 		t.Fatal("PID record not cleaned")
 	}
-	logs, err := os.ReadFile(filepath.Join(a.P.Runtime, "logs", "codexapp.log"))
+	logs, err := os.ReadFile(dailyLogPath(a.P.Runtime, "codexapp"))
 	if err != nil || !strings.Contains(string(logs), "fixture-alive") {
 		t.Fatal("detached logs missing")
 	}

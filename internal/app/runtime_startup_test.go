@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -47,7 +46,7 @@ func TestRuntimeStartupFailureSurvivesRecoveryAndMissingInstaller(t *testing.T) 
 					t.Fatal("failed startup recreated disposable installer data")
 				}
 			}
-			raw, err := os.ReadFile(filepath.Join(a.P.Runtime, "logs", "startup.log"))
+			raw, err := os.ReadFile(dailyLogPath(a.P.Runtime, "startup"))
 			if err != nil || !strings.Contains(string(raw), "socket_target_changed") || !strings.Contains(string(raw), "observed_target") || !strings.Contains(string(raw), "recorded_target") {
 				t.Fatalf("detailed startup log missing: %s %v", raw, err)
 			}
@@ -84,7 +83,7 @@ func TestRuntimeStartupFailureNeverLogsRawErrorsOrResetsIntent(t *testing.T) {
 	if failure == nil || failure.Errno != syscall.ENOSPC.Error() {
 		t.Fatalf("system failure cause not retained: %+v", failure)
 	}
-	for _, path := range []string{a.runtimeStartupFailureFile(), filepath.Join(a.P.Runtime, "logs", "startup.log")} {
+	for _, path := range []string{a.runtimeStartupFailureFile(), dailyLogPath(a.P.Runtime, "startup")} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

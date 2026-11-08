@@ -63,8 +63,14 @@ func runtimeMockCodexMain() int {
 		return 0
 	}
 	if len(args) == 2 && args[0] == "app-server" && args[1] == "--help" {
-		fmt.Println("--listen unix://socket")
+		fmt.Println(contractHelp)
 		return 0
+	}
+	if len(args) >= 2 && args[0] == "-c" && args[1] == "features.code_mode_host=true" {
+		args = args[2:]
+	}
+	if len(args) > 0 && args[len(args)-1] == "--analytics-default-enabled" {
+		args = args[:len(args)-1]
 	}
 	if len(args) != 3 || args[0] != "app-server" || args[1] != "--listen" || !strings.HasPrefix(args[2], "unix://") {
 		return 44

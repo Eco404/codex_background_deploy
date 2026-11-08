@@ -21,6 +21,7 @@ type runtimeRestartPolicy struct {
 	poll, healthInterval, stable time.Duration
 	backoff                      func(int) time.Duration
 	health                       func(context.Context) error
+	launchHelp                   *string
 }
 
 func defaultRuntimeRestartPolicy() runtimeRestartPolicy {
@@ -106,6 +107,10 @@ func (a *App) superviseCodex(ctx context.Context, codexPath, codexHome, runtimeH
 	if !runtimeMayLaunch(control) {
 		a.runtimeControlStatus(control, 0, "")
 		return nil
+	}
+	if policy.launchHelp == nil {
+		help := runtimeLaunchHelp(ctx, codexPath, runtimeHome, a.serviceEnvironment(runtimeHome, codexHome, nil))
+		policy.launchHelp = &help
 	}
 	generation := control.Generation
 	defer func() {
@@ -248,9 +253,10 @@ func (a *App) runSupervisedCodex(ctx context.Context, generation, codexPath, cod
 	}
 	log := a.RuntimeLog("app-server")
 	defer log.Close()
-	cmd := exec.Command(codexPath, "app-server", "--listen", "unix://"+a.P.Socket)
+	args, env, profile := a.runtimePrepareLaunch(codexHome, runtimeHome, *policy.launchHelp, a.serviceEnvironment(runtimeHome, codexHome, map[string]string{"PWD": runtimeHome}))
+	cmd := exec.Command(codexPath, args...)
 	cmd.Dir = runtimeHome
-	cmd.Env = a.serviceEnvironment(runtimeHome, codexHome, map[string]string{"PWD": cmd.Dir})
+	cmd.Env = env
 	var envErr error
 	cmd.Env, envErr = a.CodexProxyEnvironment(cmd.Env)
 	if envErr != nil {
@@ -301,6 +307,10 @@ func (a *App) runSupervisedCodex(ctx context.Context, generation, codexPath, cod
 		return runtimeExit{}, true, err
 	}
 	child := runtimeChild{PID: cmd.Process.Pid, Start: started, BootID: bootID}
+	profile.Child, profile.Generation = child, generation
+	if err := writeJSON(a.runtimeLaunchProfileFile(), profile); err != nil {
+		a.event("launch_profile_unavailable", "startup continues; launch comparison unavailable")
+	}
 	proofWriteFailed := false
 	persistSocketOwnership := func() {
 		if ownedSocket == nil {

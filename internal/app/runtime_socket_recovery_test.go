@@ -512,7 +512,7 @@ func TestRuntimeSocketOwnershipPersistsBeforeProtocolReady(t *testing.T) {
 	}
 	// This child binds a real socket but never responds to protocol requests.
 	// A recovery record must still exist before the first health probe finishes.
-	if err = os.WriteFile(cli, []byte("#!/bin/sh\nexec "+shellQuote(a.P.Binary())+" -test.run=^TestRuntimeSocketProcessHelper$ -- \"$@\"\n"), 0700); err != nil {
+	if err = os.WriteFile(cli, []byte("#!/bin/sh\nif [ \"$2\" = --help ]; then echo '--listen unix://socket'; exit 0; fi\nexec "+shellQuote(a.P.Binary())+" -test.run=^TestRuntimeSocketProcessHelper$ -- \"$@\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err = a.Save(); err != nil {

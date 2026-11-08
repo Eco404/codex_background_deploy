@@ -85,7 +85,7 @@ func (r *runtimeRPC) call(ctx context.Context, method string, params any, target
 }
 func runtimeInitialize(ctx context.Context, c *websocket.Conn) (*runtimeRPC, error) {
 	rpc := &runtimeRPC{c: c}
-	if err := rpc.call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "codex-bg", "version": Version}, "capabilities": map[string]bool{"experimentalApi": true}}, nil); err != nil {
+	if err := rpc.call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": runtimeIDEOriginator, "version": Version}, "capabilities": map[string]bool{"experimentalApi": true}}, nil); err != nil {
 		return nil, err
 	}
 	if err := c.Write(ctx, websocket.MessageText, []byte(`{"method":"initialized"}`)); err != nil {
@@ -225,21 +225,33 @@ func (a *App) Proxy(ctx context.Context, bindingID string, args []string) error 
 		cmd.Stderr = errout
 		return cmd.Run()
 	}
+	if err := a.validateRuntimeBinding(bindingID); err != nil {
+		return err
+	}
+	audit := a.startRuntimeAudit(bindingID, args)
+	connectStarted := time.Now()
 	c, err := runtimeConnect(ctx, a.P.Socket)
+	audit.enqueue(runtimeAuditEvent{direction: "connect", at: time.Now(), duration: time.Since(connectStarted), failure: runtimeTransportFailure(err)})
 	if err != nil {
+		audit.close("connect_" + runtimeTransportFailure(err))
 		return err
 	}
 	defer c.CloseNow()
-	if err = a.runtimeRecordConnection(bindingID); err != nil {
-		return err
-	}
-	return runtimeProxyStreams(ctx, c, os.Stdin, output)
+	return runtimeProxyStreams(ctx, c, os.Stdin, output, audit)
 }
-func runtimeProxyStreams(ctx context.Context, c *websocket.Conn, input io.ReadCloser, output io.Writer) error {
+func runtimeProxyStreams(ctx context.Context, c *websocket.Conn, input io.ReadCloser, output io.Writer, audits ...*runtimeAudit) error {
+	var audit *runtimeAudit
+	if len(audits) > 0 {
+		audit = audits[0]
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer c.CloseNow()
-	results := make(chan error, 2)
+	type outcome struct {
+		err    error
+		reason string
+	}
+	results := make(chan outcome, 2)
 	go func() {
 		scanner := bufio.NewScanner(input)
 		scanner.Buffer(make([]byte, 64<<10), 64<<20)
@@ -248,46 +260,65 @@ func runtimeProxyStreams(ctx context.Context, c *websocket.Conn, input io.ReadCl
 			if len(strings.TrimSpace(string(line))) == 0 {
 				continue
 			}
-			if err := c.Write(ctx, websocket.MessageText, line); err != nil {
-				results <- err
+			seq := audit.observe("client_to_server", line)
+			started := time.Now()
+			err := c.Write(ctx, websocket.MessageText, line)
+			audit.forwarded(seq, "client_to_server", started, err)
+			if err != nil {
+				results <- outcome{err, "server_write_" + runtimeTransportFailure(err)}
 				return
 			}
 		}
-		results <- scanner.Err()
+		reason := "client_eof"
+		if scanner.Err() != nil {
+			reason = "client_read_" + runtimeTransportFailure(scanner.Err())
+		}
+		results <- outcome{scanner.Err(), reason}
 	}()
 	go func() {
 		for {
 			kind, data, err := c.Read(ctx)
 			if err != nil {
-				results <- err
+				results <- outcome{err, "server_read_" + runtimeTransportFailure(err)}
 				return
 			}
 			if kind != websocket.MessageText {
-				results <- errors.New("unexpected binary app-server frame")
+				results <- outcome{errors.New("unexpected binary app-server frame"), "binary_frame"}
 				return
 			}
+			seq := audit.observe("server_to_client", data)
 			data = append(data, '\n')
-			if _, err = output.Write(data); err != nil {
-				results <- err
+			started := time.Now()
+			var written int
+			written, err = output.Write(data)
+			if err == nil && written != len(data) {
+				err = io.ErrShortWrite
+			}
+			audit.forwarded(seq, "server_to_client", started, err)
+			if err != nil {
+				results <- outcome{err, "client_write_" + runtimeTransportFailure(err)}
 				return
 			}
 		}
 	}()
 	var err error
+	reason := "cancelled"
 	select {
-	case err = <-results:
+	case result := <-results:
+		err, reason = result.err, result.reason
 	case <-ctx.Done():
 		err = ctx.Err()
 	}
 	cancel()
 	_ = input.Close()
 	_ = c.CloseNow()
+	audit.close(reason)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err
 }
-func (a *App) runtimeRecordConnection(id string) error {
+func (a *App) validateRuntimeBinding(id string) error {
 	if id == "" {
 		return nil
 	}
@@ -307,6 +338,15 @@ func (a *App) runtimeRecordConnection(id string) error {
 	}
 	if strings.ContainsAny(id, "/\\") || id == "." || id == ".." {
 		return errors.New("invalid extension binding ID")
+	}
+	return nil
+}
+func (a *App) runtimeRecordConnection(id string) error {
+	if err := a.validateRuntimeBinding(id); err != nil {
+		return err
+	}
+	if id == "" {
+		return nil
 	}
 	dir := filepath.Join(a.P.Runtime, "connections")
 	if err := os.MkdirAll(dir, 0700); err != nil {

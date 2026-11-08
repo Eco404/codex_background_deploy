@@ -433,6 +433,10 @@ func (a *App) runtimeWatch(ctx context.Context) {
 	a.runtimeWatchWith(ctx, 60*time.Second, fsnotify.NewWatcher)
 }
 func (a *App) runtimeWatchWith(ctx context.Context, interval time.Duration, newWatcher func() (*fsnotify.Watcher, error)) {
+	cleanupLogs := func() {
+		_ = pruneLogs(filepath.Join(a.P.Runtime, "logs"), time.Now(), "bridge", "app-server", "startup", "operations", "codexapp")
+	}
+	cleanupLogs()
 	watcher, watchErr := newWatcher()
 	var events <-chan fsnotify.Event
 	var watchErrors <-chan error
@@ -488,6 +492,7 @@ func (a *App) runtimeWatchWith(ctx context.Context, interval time.Duration, newW
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			cleanupLogs()
 			reconcile()
 		case event, ok := <-events:
 			if !ok {

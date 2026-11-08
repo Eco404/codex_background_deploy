@@ -46,7 +46,7 @@ func (a *App) Status(ctx context.Context) string {
 			if e = a.Health(c); e != nil {
 				text += "协议检查: 不健康 · " + e.Error() + "\n"
 			} else {
-				text += "协议检查: initialize 正常\n"
+				text += "协议检查: initialize 正常（握手成功，插件功能未逐项验证）\n"
 			}
 		}
 	}
@@ -78,6 +78,19 @@ func (a *App) Status(ctx context.Context) string {
 }
 func (a *App) Diagnose(ctx context.Context) string {
 	text := a.Status(ctx)
+	if a.S.Installed {
+		if profile, err := a.readRuntimeLaunchProfile(); err == nil {
+			mode := "未确认"
+			if profile.CodeModeHost != nil {
+				mode = fmt.Sprint(*profile.CodeModeHost)
+			}
+			text += fmt.Sprintf("后台启动配置: originator=%s · code_mode_host=%s · 来源=%s\n", profile.Originator, mode, profile.CodeModeSource)
+		} else {
+			text += "后台启动配置: 当前进程无可验证的记录；不阻止插件连接\n"
+		}
+		text += "多窗口审计: " + filepath.Join(a.P.Runtime, "logs", "bridge-YYYY-MM-DD.log") + "（连接与请求元数据，不含聊天正文）\n"
+		text += "兼容性: 启动差异和未知选项仅记录，不自动重启或阻止接入；编辑、分支及队列行为需独立验证\n"
+	}
 	if c := a.S.Components["marketplace"]; c != nil {
 		if err := a.checkMarketplace(c); err != nil {
 			text += "插件源异常: " + err.Error() + "\n"

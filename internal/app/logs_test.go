@@ -123,7 +123,7 @@ func TestLogsRemainAvailableWithOnlyServiceLogs(t *testing.T) {
 		t.Fatal("missing installer logs disabled readable service logs")
 	}
 	text := a.Logs()
-	for _, want := range []string{"服务日志目录：" + filepath.Join(a.P.Runtime, "logs"), "安装器日志目录：" + filepath.Join(a.P.Data, "logs"), "app-server.log · 8 bytes", "日志目录不存在"} {
+	for _, want := range []string{"服务日志目录：" + filepath.Join(a.P.Runtime, "logs"), "安装器日志目录：" + filepath.Join(a.P.Data, "logs"), filepath.Base(dailyLogPath(a.P.Runtime, "app-server")) + " · 8 bytes", "日志目录不存在", "最多保留 7 份", "当天及前 6 天", "单文件不设大小上限"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("combined log index missing %q: %s", want, text)
 		}

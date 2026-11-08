@@ -5,9 +5,43 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestInstallerStartupExpiresInactiveInstallerLogs(t *testing.T) {
+	for _, state := range []string{"installed", "no-installation-record"} {
+		t.Run(state, func(t *testing.T) {
+			a := engineApp(t)
+			if state == "installed" {
+				if err := a.Save(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now()
+			oldDate := now.AddDate(0, 0, -7).Format("2006-01-02")
+			root := filepath.Join(a.P.Data, "logs")
+			for _, name := range []string{"installer", "operations"} {
+				engineFile(t, filepath.Join(root, name+"-"+oldDate+".log"), "expired")
+			}
+			recent := filepath.Join(root, "installer-"+now.AddDate(0, 0, -6).Format("2006-01-02")+".log")
+			engineFile(t, recent, "recent")
+			serviceLog := filepath.Join(a.P.Runtime, "logs", "bridge-"+oldDate+".log")
+			engineFile(t, serviceLog, "service log")
+			if notice, err := a.PrepareInstallerStartup(); err != nil || notice != "" {
+				t.Fatalf("installer cleanup failed: %s %v", notice, err)
+			}
+			files, err := os.ReadDir(root)
+			if err != nil || len(files) != 1 || files[0].Name() != filepath.Base(recent) {
+				t.Fatalf("installer cleanup retained wrong files: %v %v", files, err)
+			}
+			if engineRead(t, recent) != "recent" || engineRead(t, serviceLog) != "service log" {
+				t.Fatal("installer cleanup changed retained or service logs")
+			}
+		})
+	}
+}
 
 func TestInstallerStartupRestoresSavedBindingWithoutChangingRuntime(t *testing.T) {
 	a := engineApp(t)
