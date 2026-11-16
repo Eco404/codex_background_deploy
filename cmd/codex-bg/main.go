@@ -374,11 +374,28 @@ func run(ctx context.Context, args []string) error {
 		}
 		return a.Service(ctx, command, force)
 	case "update":
-		if dry {
-			return errors.New("update 不支持 --dry-run；不会执行更新")
+		if !a.S.Installed {
+			return errors.New("核心后台尚未部署")
+		}
+		plan, err := a.LayoutUpgradePlan(ctx)
+		if err != nil {
+			return err
+		}
+		if plan != "" {
+			if opt.CodexVersion != "" {
+				return errors.New("请先留空 Codex CLI 版本完成核心布局升级，再单独更新 Codex CLI")
+			}
+			fmt.Println(plan)
+		} else {
+			fmt.Println("更新核心到当前安装包版本；切换前检查后台空闲，更新会短暂重启后台。")
 		}
 		if opt.CodexVersion != "" {
+			fmt.Println("本工具安装的 Codex CLI 目标版本：" + opt.CodexVersion)
 			fmt.Println(network.Summary())
+		}
+		if dry {
+			fmt.Println("仅预览，未修改文件或服务；执行时会重新校验更新条件。")
+			return nil
 		}
 		if !confirm(yes, "更新本工具及由它安装的 Codex CLI；空闲时切换，--force允许中断任务。") {
 			return nil
@@ -490,7 +507,8 @@ proxy-config set --codex-proxy URL [--ide-settings PATH ...] [--dry-run] [--yes]
 proxy-config restore [--dry-run] [--yes]
   持久代理与下载用的 --proxy 独立；影响目标 IDE 的其他扩展，不自动重启
 repair | recover | start | stop | restart [--yes] [--force]
-update [--version VERSION] [--wait-idle 30m] [--yes] [--force]
+update [--version VERSION] [--wait-idle 30m] [--dry-run] [--yes] [--force]
+  Go 4.x 可直接升级目录布局；v3.x 及更早程序不支持迁移
   --wait-idle: 在当前进程等待连续空闲，超时退出；不能与 --force 同用
 rollback TRANSACTION_ID [--yes] [--force]
 record-socket-owner [--yes] # 不重启，仅校验并登记当前 socket 归属

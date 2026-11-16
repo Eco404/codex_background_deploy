@@ -57,7 +57,7 @@ func TestUILayoutAndNecessaryRecoveryWarningsAreDistinct(t *testing.T) {
 	}
 	a.S.MaintenanceVersion = 0
 	warnings = strings.Join(a.maintenanceWarnings(), "\n")
-	if !strings.Contains(warnings, "旧程序解除接管并卸载后重新安装") || strings.Contains(warnings, "后台运行、日志和插件自动接管不受影响") {
+	if !strings.Contains(warnings, "目录布局编号与程序版本不同") || !strings.Contains(warnings, "更新核心") || !strings.Contains(warnings, "不支持 v3.x") || strings.Contains(warnings, "后台运行、日志和插件自动接管不受影响") {
 		t.Fatalf("old layout incorrectly promised installer independence: %s", warnings)
 	}
 	if a.legacyLayoutBlock() == "" {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,67 @@ import (
 
 	"codex-bg/internal/app"
 )
+
+func TestCoreUpdatePreviewAndUnconfirmedRunDoNotChangeDeployment(t *testing.T) {
+	for _, layout := range []int{2, 3} {
+		for _, mode := range []string{"preview", "unconfirmed"} {
+			t.Run(fmt.Sprintf("layout%d-%s", layout, mode), func(t *testing.T) {
+				root := t.TempDir()
+				home, installer, runtimeDir := filepath.Join(root, "home"), filepath.Join(root, "installer"), filepath.Join(root, "runtime")
+				a, err := app.New(home, installer, runtimeDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.S.Installed = true
+				a.S.MaintenanceVersion = layout
+				if err := a.Save(); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(a.P.Binary(), []byte("#!/bin/sh\nprintf '4.2.2\\n'\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				before, err := os.ReadFile(a.P.StateFile())
+				if err != nil {
+					t.Fatal(err)
+				}
+				stdin, err := os.Open(os.DevNull)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, w, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				oldIn, oldOut := os.Stdin, os.Stdout
+				os.Stdin, os.Stdout = stdin, w
+				defer func() { os.Stdin, os.Stdout = oldIn, oldOut; stdin.Close(); r.Close(); w.Close() }()
+				args := []string{"--home", home, "--installer-dir", installer, "--runtime", runtimeDir, "update"}
+				if mode == "preview" {
+					args = append(args, "--dry-run")
+				}
+				runErr := run(context.Background(), args)
+				w.Close()
+				out, readErr := io.ReadAll(r)
+				if runErr != nil || readErr != nil || (!strings.Contains(string(out), "更新") && !strings.Contains(string(out), "升级")) {
+					t.Fatalf("update plan unavailable: %s %v %v", out, runErr, readErr)
+				}
+				after, err := os.ReadFile(a.P.StateFile())
+				if err != nil || string(before) != string(after) {
+					t.Fatalf("unapproved update changed state: %v", err)
+				}
+				if _, err := os.Stat(a.P.Data); !os.IsNotExist(err) {
+					t.Fatalf("unapproved update created archives: %v", err)
+				}
+				if layout == 2 {
+					err := run(context.Background(), append(args, "--version", "0.153.4"))
+					if err == nil || !strings.Contains(err.Error(), "先留空 Codex CLI 版本") {
+						t.Fatalf("old layout allowed combined CLI update: %v", err)
+					}
+				}
+			})
+		}
+	}
+}
 
 func TestOnlyDefaultInstallerStartupPreparesRecordedArchiveDirectory(t *testing.T) {
 	for _, args := range [][]string{nil, {"help"}, {"status"}, {"doctor"}, {"logs"}, {"proxy-config", "show"}, {"backup", "list"}, {"data", "status"}, {"install", "--dry-run"}} {

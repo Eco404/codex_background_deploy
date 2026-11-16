@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,37 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestInstallerStartupLeavesV4LayoutDataForConfirmedUpdate(t *testing.T) {
+	for _, layout := range []int{0, 2} {
+		t.Run(fmt.Sprint(layout), func(t *testing.T) {
+			a := engineApp(t)
+			a.S.Installed = true
+			a.S.MaintenanceVersion = layout
+			engineFile(t, a.P.Binary(), "#!/bin/sh\nprintf '4.2.2\\n'\n")
+			a.RunCommand = func(_ context.Context, name string, args, env []string) ([]byte, error) {
+				if name != a.P.Binary() || len(args) != 1 || args[0] != "--version" {
+					t.Fatalf("unexpected command %s %v", name, args)
+				}
+				return []byte("4.2.2\n"), nil
+			}
+			if err := a.Save(); err != nil {
+				t.Fatal(err)
+			}
+			before := engineRead(t, a.P.StateFile())
+			notice, err := a.PrepareInstallerStartup()
+			if err != nil || notice != "" {
+				t.Fatalf("startup should leave version notices to discovery: %q %v", notice, err)
+			}
+			if before != engineRead(t, a.P.StateFile()) {
+				t.Fatal("opening installer changed old state")
+			}
+			if _, err := os.Stat(a.P.Data); !os.IsNotExist(err) {
+				t.Fatalf("opening installer prepared old layout data before approval: %v", err)
+			}
+		})
+	}
+}
 
 func TestInstallerStartupExpiresInactiveInstallerLogs(t *testing.T) {
 	for _, state := range []string{"installed", "no-installation-record"} {

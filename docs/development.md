@@ -31,6 +31,13 @@ CB_TEST_CODEX=/absolute/codex /path/to/venv/bin/python scripts/test_proxy_config
 go test ./internal/app -run 'SocketRecovery|StartupFailure' -count=1
 # 目录边界、无插件备份的接管/解除、配置备份删除和回退保护
 go test ./internal/app -run 'Hooks|Detach|Attach|Backup|Rollback|InstallerStartup|Logs' -count=1
+# Go 4.x 旧布局升级：仅复制指定程序到隔离目录，不操作其原部署
+CB_TEST_OLD_MANAGER=/absolute/old-codex-bg \
+  go test ./internal/app -run '^TestLayoutUpgradeRealOldManager$' -count=1
+# 最早的 Go 4.0 无 control.json，额外指定其布局与控制协议
+CB_TEST_OLD_MANAGER=/absolute/codex-bg-4.0 \
+  CB_TEST_OLD_LAYOUT=0 CB_TEST_OLD_NO_CONTROL=1 \
+  go test ./internal/app -run '^TestLayoutUpgradeRealOldManager$' -count=1
 # CodexApp：真实 Node/npm、本地假 npm 源和独立 Codex 后台，无模型请求
 CB_TEST_NODE=/absolute/node CB_TEST_CODEX=/absolute/codex \
   /path/to/venv/bin/python scripts/test_codexapp.py
@@ -48,7 +55,7 @@ CB_TEST_NODE=/absolute/node CB_TEST_CODEX=/absolute/codex \
 
 `scripts/test_codexapp.py` 为 CodexApp 更新与卸载提供独立 CLI 验收：创建临时 HOME、运行目录和仅本机可访问的 npm 源，用真实 npm 安装无外部依赖的测试 WebUI。覆盖预览、非交互确认、外部安装维护授权、同版本跳过、版本切换、启动失败恢复、密码和桥接配置保留、停止状态保留、两种安装来源的卸载以及共享后台不重启；另验证明确更新核心后，已配置的 WebUI 能恢复运行。它只在隔离环境启动真实 Codex，不请求模型；不调用当前机器的 CodexApp。报告保存于 `installer-data/reports/codexapp-integration.json`，详细测试文件位于 `installer-data/tmp/ca-*`。
 
-旧部署迁移功能及对应测试已移除。`internal/app/runtime_integration_test.go` 保留通用运行时集成辅助程序，在隔离环境中模拟管理进程和 app-server，供运行控制、socket 恢复等测试使用，不依赖旧部署。
+v3.x 及更早部署脚本的迁移功能和对应测试已移除。`internal/app/runtime_integration_test.go` 提供通用运行时集成辅助程序，在隔离环境中模拟管理进程和 app-server，供运行控制、socket 恢复及 Go 4.x 升级测试使用，不依赖旧脚本。`layout_upgrade_integration_test.go` 使用指定的旧 Go 程序验证正常升级和切换失败恢复，检查原配置、外部环境及插件入口保持不变；后台协议使用模拟 Codex，不发送模型请求。
 
 崩溃恢复测试覆盖禁用选项、最多五次重试、连续健康窗口、停止与维护抑制、监督进程重启后的额度、外部 socket 冲突和替换。端到端脚本还会终止测试专用的真实 Codex，确认自动恢复、已完成会话仍可读取、没有重放模型请求，并验证手动停止不会被容器启动钩子撤销。
 
@@ -60,7 +67,7 @@ CLI 回退同时核对后台固定版本、`current` 与终端命令入口，并
 
 安装器无子命令启动按绑定路径重建缺失的资料目录；只读查询、预览和服务自动运行不会重建。日志测试同时覆盖服务和安装器两个目录，以及缺失、空目录、非普通文件、不可读文件的菜单判断；日志清理只处理安装器目录。真实后台隔离测试删除整个安装器夹具，检查后台、代理运行设置与插件更新不受影响，再打开安装器确认仅重建空目录、已删除的索引不复活。
 
-安装器完整事务位于 `installer-data/transactions/`，后台只读取运行目录中的维护状态摘要。维护中丢失完整事务会保留保护并报告，不能当作正常完成。相关测试区分核心维护与 CodexApp 独立维护，检查服务无需读取安装器事务正文。目录布局版本不同的旧部署只允许检查，不提供迁移或跨布局回退。
+安装器完整事务位于 `installer-data/transactions/`，后台只读取运行目录中的维护状态摘要。维护中丢失完整事务会保留保护并报告，不能当作正常完成。相关测试区分核心维护与 CodexApp 独立维护，检查服务无需读取安装器事务正文。Go 4.x 的旧目录布局通过核心更新事务升级：先验证已安装程序版本、预览资料变动并确认，再执行切换；失败恢复原部署，成功后不提供跨布局回退。安装器启动和只读预览不转换旧布局。v3.x 及更早程序不支持迁移；程序版本与 `maintenance_version` 布局编号分别验证。
 
 代理配置测试只修改临时 HOME 和 IDE 目录，不改当前用户的 `.codex/.env` 或 IDE 设置，也不发送模型请求。测试覆盖不同 IDE 的设置路径、JSONC 注释与无关字段保留、已有 NO_PROXY 合并、确认前无写入、凭据脱敏、修改冲突和事务恢复。`scripts/test_proxy_config.py` 另用隔离的真实 Codex 后台检查子进程环境、配置时不重启服务、其他 IDE 文件保持原样，以及删除安装器后既有代理继续生效、丢失恢复备份时明确拒绝声称能够还原原配置。报告写入 `installer-data/reports/proxy-config-integration.json`。配置文件校验与代理实际可达性分开验收；真实 IDE reload 后的请求是否使用代理，仍需在目标环境验证。
 

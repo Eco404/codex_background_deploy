@@ -19,6 +19,7 @@ type uiResult struct {
 	text               string
 	err                error
 	inventory          *Inventory
+	coreUpdate         uiCoreUpdate
 	backups            []Backup
 	resume             uiRoute
 	deploymentComplete bool
@@ -54,6 +55,7 @@ type uiModel struct {
 	app                        *App
 	actions                    UIActions
 	inventory                  Inventory
+	coreUpdate                 uiCoreUpdate
 	busy                       bool
 	resultTo                   uiRoute
 	refreshNeeded              bool
@@ -88,6 +90,7 @@ type uiModel struct {
 var uiTitle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("81"))
 var uiSelected = lipgloss.NewStyle().Foreground(lipgloss.Color("120"))
 var uiError = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+var uiNotice = lipgloss.NewStyle().Foreground(lipgloss.Color("120"))
 
 func RunUI(ctx context.Context, a *App, actions UIActions, startupNotices ...string) error {
 	progress := &uiProgress{app: a}
@@ -120,7 +123,11 @@ func (m *uiModel) discover(resume uiRoute) tea.Cmd {
 		} else {
 			inv, err = m.app.Discover(m.ctx)
 		}
-		return uiResult{inventory: &inv, err: err, resume: resume}
+		var update uiCoreUpdate
+		if err == nil {
+			update = m.app.coreUpdateStatus(m.ctx)
+		}
+		return uiResult{inventory: &inv, coreUpdate: update, err: err, resume: resume}
 	}
 }
 func (m *uiModel) menu(title string, parent uiRoute, items ...uiItem) {
@@ -203,7 +210,10 @@ func (m *uiModel) deploymentMenu() {
 			uninstallReason = "先卸载或解除 CodexApp 对核心的引用"
 		}
 		items = append(items,
-			m.choice("更新核心", m.coreBlock(), func(m *uiModel) tea.Cmd {
+			m.choice("更新核心", m.updateBlock(), func(m *uiModel) tea.Cmd {
+				if m.app.layoutUpgradeRequired() {
+					return m.updateChoice("更新核心与目录布局；保留当前 Codex CLI 版本", "")
+				}
 				if m.app.S.Codex.Source != "managed" {
 					return m.updateChoice("更新工具到当前安装包；继续复用现有 Codex", "")
 				}
@@ -306,19 +316,33 @@ func (m *uiModel) filesMenu() {
 	if m.app.S.MaintenanceVersion == 3 {
 		m.note += "\ninstaller-data 保存安装器备份、日志与历史；删除不影响已安装服务。后台日志与自动维护资料留在运行目录。插件原入口不备份，解除接入后需重装插件。"
 	} else if m.app.S.Installed {
-		m.note += "\n检测到旧目录布局，请先使用旧程序卸载后重新安装；原件缺失需先补齐。"
+		m.note += "\n检测到旧目录布局：Go 4.x 请先通过「部署管理 → 更新核心」升级，无需卸载；不支持 v3.x 及更早程序迁移。"
 	}
 	m.resultTo = uiShow((*uiModel).filesMenu)
 	m.refreshTo = m.resultTo
 }
 func unavailable() tea.Msg { return uiResult{err: fmt.Errorf("此操作未配置")} }
 func (m *uiModel) updateChoice(description, version string) tea.Cmd {
+	title := description
+	if m.app.layoutUpgradeRequired() {
+		ctx := m.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		plan, err := m.app.LayoutUpgradePlan(ctx)
+		if err != nil {
+			m.err = err
+			return nil
+		}
+		description += "\n" + plan
+	}
 	m.forceChoice(description, func(force bool) tea.Msg {
 		if m.actions.Update == nil {
 			return unavailable()
 		}
 		return uiResult{err: m.actions.Update(m.ctx, version, force), text: "更新操作完成"}
 	})
+	m.title = title
 	wait := m.item("等待空闲后更新：最多等待 30 分钟", func(m *uiModel) tea.Cmd {
 		return m.confirm(description+"\n在此界面等待连续空闲 10 秒，再重新检查并更新；最多等待 30 分钟。取消或超时不会强制切换。", false, func() tea.Msg {
 			if m.actions.UpdateWhenIdle == nil {
@@ -1023,6 +1047,7 @@ func (m *uiModel) backupMenu() {
 func (m *uiModel) history() tea.Cmd {
 	m.startBusy("正在读取更新历史")
 	data := m.app.P.Data
+	layout := m.app.S.MaintenanceVersion
 	return func() tea.Msg {
 		entries, e := os.ReadDir(filepath.Join(data, "history"))
 		if os.IsNotExist(e) {
@@ -1046,7 +1071,11 @@ func (m *uiModel) history() tea.Cmd {
 				return uiResult{err: fmt.Errorf("历史记录无法读取：%s", entry.Name())}
 			}
 			if record.Action == "update" {
-				fmt.Fprintf(&text, "ID: %s\n时间: %s\n之前 Codex: %s\n\n", record.ID, record.Started.Format("2006-01-02 15:04:05"), record.Previous.Codex.Version)
+				availability := "可按此 ID 请求回滚，执行前会校验恢复资料"
+				if record.Previous.MaintenanceVersion != layout {
+					availability = "目录布局升级记录，不支持跨布局回滚"
+				}
+				fmt.Fprintf(&text, "ID: %s\n时间: %s\n之前 Codex: %s\n回滚：%s\n\n", record.ID, record.Started.Format("2006-01-02 15:04:05"), record.Previous.Codex.Version, availability)
 			}
 		}
 		return uiResult{text: text.String()}
@@ -1142,6 +1171,8 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.cancel != nil {
 			m.cancel()
 			m.cancel = nil
+			// Menu checks use the UI lifetime, not the completed worker's context.
+			m.ctx = m.parentCtx
 		}
 		if m.quitAfterResult {
 			return m, tea.Quit
@@ -1149,6 +1180,7 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = msg.err
 		if msg.inventory != nil && msg.err == nil {
 			m.inventory = *msg.inventory
+			m.coreUpdate = msg.coreUpdate
 			if msg.resume != nil {
 				return m, msg.resume(m)
 			}
@@ -1265,11 +1297,13 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.manualScroll = false
 				if m.cursor > 0 {
 					m.cursor--
+					m.err = nil
 				}
 			case "down", "j":
 				m.manualScroll = false
 				if m.cursor+1 < len(m.items) {
 					m.cursor++
+					m.err = nil
 				}
 			case "enter", " ":
 				if len(m.items) > 0 {
@@ -1330,10 +1364,19 @@ func (m *uiModel) View() string {
 			}
 			b.WriteString(status + "\n" + fmt.Sprintf("主机 %s · systemd=%v · container=%v\n", m.inventory.Host, m.inventory.Systemd, m.inventory.Container))
 			if m.app.S.Installed {
+				if m.coreUpdate.text != "" {
+					style := uiNotice
+					if m.coreUpdate.incompatible {
+						style = uiError
+					}
+					b.WriteString(style.Render(m.coreUpdate.text) + "\n")
+				}
 				b.WriteString(uiPlain(m.runtimeSummary()) + "\n")
 				b.WriteString(uiPlain("后台运行数据 "+m.app.P.Runtime+"\n安装器资料 "+m.app.P.Data) + "\n")
-				for _, warning := range m.app.maintenanceWarnings() {
-					b.WriteString(uiError.Render(uiPlain(warning)) + "\n")
+				if !m.app.layoutUpgradeRequired() {
+					for _, warning := range m.app.maintenanceWarnings() {
+						b.WriteString(uiError.Render(uiPlain(warning)) + "\n")
+					}
 				}
 			}
 			b.WriteByte('\n')
@@ -1344,7 +1387,7 @@ func (m *uiModel) View() string {
 		for i, item := range m.items {
 			line := "  " + uiPlain(item.label)
 			if item.disabled != "" {
-				line += " [不可用：" + uiPlain(item.disabled) + "]"
+				line += " [不可用]"
 			}
 			if i == m.cursor {
 				w, _ := m.dimensions()
@@ -1354,6 +1397,9 @@ func (m *uiModel) View() string {
 			b.WriteString(line + "\n")
 		}
 		footer = "↑↓ 选择 · Enter/空格 操作"
+		if m.cursor < len(m.items) && m.items[m.cursor].disabled != "" {
+			footer = "↑↓ 选择 · Enter/空格 查看不可用原因"
+		}
 		if m.backTo != nil {
 			footer += " · Esc 返回上一级"
 		}

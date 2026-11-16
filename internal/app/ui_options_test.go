@@ -255,6 +255,7 @@ func TestUIProgressIsBoundedAndFitsNarrowTerminal(t *testing.T) {
 func TestUIBusyCancellationWaitsForWorker(t *testing.T) {
 	m := &uiModel{app: &App{}, parentCtx: context.Background()}
 	m.startBusy("work")
+	workerCtx := m.ctx
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	if cmd != nil || !m.busy || !m.cancelling || m.ctx.Err() == nil {
 		t.Fatal("Ctrl+C exited before rollback")
@@ -262,6 +263,9 @@ func TestUIBusyCancellationWaitsForWorker(t *testing.T) {
 	m.Update(uiResult{err: context.Canceled})
 	if m.busy || m.screen != "result" {
 		t.Fatal("worker completion not shown")
+	}
+	if workerCtx.Err() == nil || m.ctx.Err() != nil {
+		t.Fatal("cancelled worker context was reused for subsequent UI operations")
 	}
 }
 

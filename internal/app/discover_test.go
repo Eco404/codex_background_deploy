@@ -281,7 +281,7 @@ func TestUICoreActionsDefaultToSafeWithoutForce(t *testing.T) {
 			m.home()
 			m.networkReady = true
 			m.app.P.Data = t.TempDir()
-			discoveryFixture(t, filepath.Join(m.app.P.Data, "history", "abc.json"), `{"Action":"update"}`)
+			discoveryFixture(t, filepath.Join(m.app.P.Data, "history", "abc.json"), `{"Action":"update","Previous":{"maintenance_version":3}}`)
 			m.app.S.Installed = true
 			m.app.S.MaintenanceVersion = 3
 			m.app.S.Codex.Source = "managed"

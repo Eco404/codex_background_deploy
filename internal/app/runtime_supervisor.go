@@ -17,6 +17,68 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var errRuntimeSocketActive = errors.New("runtime socket is already active")
+
+// runtimeCodex resolves the CLI on every service start. The saved candidate is
+// only a fallback; release directories are allowed to change underneath an
+// installation when Codex updates itself.
+func (a *App) runtimeCodex(ctx context.Context) (string, string, error) {
+	if executable(a.S.Codex.Path) {
+		return a.S.Codex.Path, a.S.Codex.Version, nil
+	}
+	inv, err := a.Discover(ctx)
+	if err == nil {
+		var best Candidate
+		for _, c := range inv.Candidates["codex"] {
+			if !c.Compatible || !executable(c.Path) {
+				continue
+			}
+			if best.Path == "" || compareDiscoveryVersions(c.Version, best.Version) > 0 {
+				best = c
+			}
+		}
+		if best.Path != "" {
+			return best.Path, best.Version, nil
+		}
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("discover Codex CLI: %w", err)
+	}
+	return "", "", errors.New("no compatible Codex CLI was found")
+}
+
+func compareDiscoveryVersions(a, b string) int {
+	parse := func(v string) []int {
+		m := discoveryVersion.FindStringSubmatch(v)
+		if len(m) == 0 {
+			return []int{0}
+		}
+		parts := strings.Split(m[1], ".")
+		out := make([]int, len(parts))
+		for i, p := range parts {
+			fmt.Sscanf(p, "%d", &out[i])
+		}
+		return out
+	}
+	x, y := parse(a), parse(b)
+	for i := 0; i < len(x) || i < len(y); i++ {
+		var xv, yv int
+		if i < len(x) {
+			xv = x[i]
+		}
+		if i < len(y) {
+			yv = y[i]
+		}
+		if xv != yv {
+			if xv > yv {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
+}
+
 type runtimePID struct {
 	PID     int    `json:"pid"`
 	Start   string `json:"start"`
@@ -360,6 +422,10 @@ func (a *App) Serve(ctx context.Context) (serveErr error) {
 	}
 	stage = "socket_recovery_failed"
 	if err = a.recoverRuntimeSocketLocked(control.Generation); err != nil {
+		if errors.Is(err, errRuntimeSocketActive) {
+			a.runtimeControlStatus(control, 0, "socket-reused")
+			return nil
+		}
 		a.runtimeStatus("socket-recovery", map[string]any{"ok": false, "code": "ownership_unavailable"})
 		return err
 	}
@@ -381,7 +447,14 @@ func (a *App) Serve(ctx context.Context) (serveErr error) {
 		return err
 	}
 	defer os.Remove(a.runtimePIDFile())
-	codexPath, codexHome, runtimeHome := a.S.Codex.Path, a.S.CodexHome, a.P.Home
+	codexPath, codexVersion, err := a.runtimeCodex(ctx)
+	if err != nil {
+		return err
+	}
+	// Keep launch metadata aligned with the executable selected for this run,
+	// without persisting a version-specific release path.
+	a.S.Codex.Path, a.S.Codex.Version, a.S.Codex.Compatible = codexPath, codexVersion, true
+	codexHome, runtimeHome := a.S.CodexHome, a.P.Home
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var watcherWG sync.WaitGroup

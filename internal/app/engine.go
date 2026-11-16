@@ -498,7 +498,7 @@ func (a *App) installAdapter(ctx context.Context, t *Transaction) error {
 	return a.txWrite(t, p, content, 0755, "entrypoint")
 }
 func (a *App) Recover(ctx context.Context) error {
-	unlock, e := a.Lock()
+	unlock, e := a.lockOperation(a.checkRecoveryLayout)
 	if e != nil {
 		return e
 	}
@@ -551,6 +551,9 @@ func (a *App) recoverLocked(ctx context.Context) error {
 		if e = a.saveRuntimeMaintenance(value); e != nil {
 			return e
 		}
+	}
+	if t.LayoutUpgrade != nil {
+		return a.recoverLayoutUpgrade(ctx, &t)
 	}
 	if strings.HasPrefix(t.Action, "codex-proxy-") {
 		return a.recoverCodexProxy(&t)
@@ -704,6 +707,9 @@ func (a *App) Update(ctx context.Context, version string, force bool) (err error
 	if !a.S.Installed {
 		return errors.New("尚未安装")
 	}
+	if a.layoutUpgradeRequired() {
+		return a.updateV4Layout(ctx, version, force)
+	}
 	if e := a.checkManaged(); e != nil {
 		return e
 	}
@@ -721,13 +727,17 @@ func (a *App) Update(ctx context.Context, version string, force bool) (err error
 		return e
 	}
 	defer unlock()
+	return a.updateLocked(ctx, version, force, nil)
+}
+
+func (a *App) updateLocked(ctx context.Context, version string, force bool, layout *layoutUpgrade) (err error) {
 	if !a.S.Installed {
 		return errors.New("核心已被其他操作卸载")
 	}
-	if e = a.checkManaged(); e != nil {
+	if e := a.checkManaged(); e != nil {
 		return e
 	}
-	t, e := a.begin("update")
+	t, e := a.beginWithLayout("update", layout)
 	if e != nil {
 		return e
 	}
@@ -738,6 +748,11 @@ func (a *App) Update(ctx context.Context, version string, force bool) (err error
 			}
 		}
 	}()
+	if layout != nil {
+		if e = a.importLayoutBackups(t); e != nil {
+			return e
+		}
+	}
 	if version != "" {
 		if a.S.Codex.Source != "managed" {
 			return errors.New("外部Codex只复用，不自动升级；先选择工具管理版本")
@@ -754,7 +769,7 @@ func (a *App) Update(ctx context.Context, version string, force bool) (err error
 	if e != nil {
 		return e
 	}
-	if !force && !a.runtimeKnownNotRunning() {
+	if !force && !(layout != nil && !layout.HadControl && !layout.WasRunning) && !a.runtimeKnownNotRunning() {
 		busy, e := a.Busy(ctx)
 		if e != nil || busy {
 			return fmt.Errorf("%w：准备期间出现活跃任务或无法确认空闲，暂不切换", errUpdateBusy)

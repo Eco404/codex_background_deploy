@@ -15,10 +15,7 @@ func (a *App) maintenanceWarnings() []string {
 		return warnings
 	}
 	if a.S.MaintenanceVersion != 3 {
-		warnings = append(warnings, "检测到旧目录布局：此版本不迁移旧维护目录，请使用旧程序解除接管并卸载后重新安装。")
-		if !directoryExists(a.P.Data) {
-			warnings = append(warnings, "旧恢复资料已缺失：先重新安装相应插件以补齐原件，再核实旧部署的恢复与卸载条件；不要直接删除运行目录。")
-		}
+		warnings = append(warnings, "检测到旧目录布局：目录布局编号与程序版本不同。已安装的 Go 4.x 可通过「部署管理 → 更新核心」升级，无需卸载；不支持 v3.x 及更早程序迁移。")
 		return warnings
 	}
 	if !a.artifactsAvailable() {
@@ -79,7 +76,7 @@ func (a *App) backupAvailability(b Backup) string {
 
 func (a *App) legacyLayoutBlock() string {
 	if a.S.MaintenanceVersion != 3 && (a.S.Installed || len(a.S.Components) > 0) {
-		return "旧目录布局不支持直接修改，请使用旧程序卸载后重新安装"
+		return "请先在「部署管理 → 更新核心」升级 Go 4.x 的目录布局，再执行维护；不支持 v3.x 及更早程序迁移"
 	}
 	return ""
 }

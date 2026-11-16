@@ -23,6 +23,7 @@ type Transaction struct {
 	Stage           string
 	PreviousControl *runtimeControl      `json:",omitempty"`
 	CodexApp        *codexAppTransaction `json:",omitempty"`
+	LayoutUpgrade   *layoutUpgrade       `json:",omitempty"`
 }
 
 func (a *App) saveTx(t *Transaction) error {
@@ -35,12 +36,24 @@ func (a *App) saveTx(t *Transaction) error {
 	}
 	// Record the service gate before the detailed journal. A process killed
 	// during either write must not expose a partly switched deployment as ready.
+	// Old 4.x cannot interpret that gate. Persist its full conversion journal
+	// first so even a failed initial gate write is recoverable.
+	if t.LayoutUpgrade != nil {
+		if e = AtomicWrite(a.transactionFile(), b, 0600); e != nil {
+			return e
+		}
+		return a.saveRuntimeMaintenance(maintenanceForTransaction(t))
+	}
 	if e = a.saveRuntimeMaintenance(maintenanceForTransaction(t)); e != nil {
 		return e
 	}
 	return AtomicWrite(a.transactionFile(), b, 0600)
 }
 func (a *App) begin(action string) (*Transaction, error) {
+	return a.beginWithLayout(action, nil)
+}
+
+func (a *App) beginWithLayout(action string, layout *layoutUpgrade) (*Transaction, error) {
 	if e := a.EnsureData(); e != nil {
 		return nil, e
 	}
@@ -50,6 +63,11 @@ func (a *App) begin(action string) (*Transaction, error) {
 	raw, _ := json.Marshal(a.S)
 	var old State
 	_ = json.Unmarshal(raw, &old)
+	if layout != nil {
+		if err := json.Unmarshal(layout.RawState, &old); err != nil {
+			return nil, err
+		}
+	}
 	control, e := a.readRuntimeControl()
 	if e != nil {
 		return nil, e
@@ -57,7 +75,10 @@ func (a *App) begin(action string) (*Transaction, error) {
 	if a.S.Installed && control.Mode != "normal" {
 		return nil, errors.New("后台处于维护状态，请先 recover")
 	}
-	t := &Transaction{ID: ID(), Action: action, Started: time.Now().UTC(), Previous: old, PreviousControl: &control}
+	if layout != nil && !layout.HadControl && !layout.WasRunning {
+		control.Desired, control.Status = "stopped", "stopped"
+	}
+	t := &Transaction{ID: ID(), Action: action, Started: time.Now().UTC(), Previous: old, PreviousControl: &control, LayoutUpgrade: layout}
 	return t, a.saveTx(t)
 }
 func (a *App) txWrite(t *Transaction, path string, data []byte, mode os.FileMode, kind string) error {

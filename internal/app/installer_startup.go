@@ -48,6 +48,13 @@ func (a *App) PrepareInstallerStartup() (string, error) {
 	if err := a.Reload(); err != nil {
 		return "", fmt.Errorf("无法重新读取目录绑定：%w", err)
 	}
+	if a.layoutUpgradeRequired() {
+		// Discovery reports update availability; startup leaves old data untouched.
+		if a.hasPending() {
+			return "存在未完成事务，请先在「运行与维护 → 恢复未完成事务」检查恢复要求。", nil
+		}
+		return "", nil
+	}
 	if err := a.checkLayout(); err != nil {
 		return "", err
 	}

@@ -1,12 +1,45 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
-	"golang.org/x/sys/unix"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
+
+type uiCoreUpdate struct {
+	text         string
+	incompatible bool
+}
+
+// Probe during discovery so rendering never starts a subprocess.
+func (a *App) coreUpdateStatus(ctx context.Context) uiCoreUpdate {
+	if !a.S.Installed {
+		return uiCoreUpdate{}
+	}
+	var version string
+	var err error
+	if a.layoutUpgradeRequired() {
+		version, err = a.layoutUpgradeVersion(ctx)
+	} else {
+		version, err = a.installedCoreVersion(ctx)
+	}
+	if err != nil {
+		return uiCoreUpdate{text: "已部署的核心与当前管理器不兼容", incompatible: true}
+	}
+	var installed, available [3]int
+	fmt.Sscanf(version, "%d.%d.%d", &installed[0], &installed[1], &installed[2])
+	fmt.Sscanf(Version, "%d.%d.%d", &available[0], &available[1], &available[2])
+	if a.layoutUpgradeRequired() || slices.Compare(installed[:], available[:]) < 0 {
+		return uiCoreUpdate{text: "核心可更新"}
+	}
+	return uiCoreUpdate{}
+}
 
 func directoryExists(path string) bool {
 	info, err := os.Stat(path)
@@ -48,6 +81,25 @@ func (m *uiModel) coreBlock() string {
 		return "核心后台尚未部署"
 	}
 	return m.mutationBlock()
+}
+
+func (m *uiModel) updateBlock() string {
+	if !m.app.S.Installed {
+		return "核心后台尚未部署"
+	}
+	if m.app.hasPending() {
+		return "存在未完成事务，请先在运行与维护中恢复"
+	}
+	if m.app.layoutUpgradeRequired() {
+		ctx := m.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if _, err := m.app.layoutUpgradeVersion(ctx); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
 }
 
 func (m *uiModel) componentInstallBlock(name string, installingCore bool) string {
@@ -161,7 +213,7 @@ func (m *uiModel) rollbackAvailable() bool {
 		}
 		b, err := os.ReadFile(filepath.Join(m.app.P.Data, "history", e.Name()))
 		var tx Transaction
-		if err == nil && json.Unmarshal(b, &tx) == nil && tx.Action == "update" {
+		if err == nil && json.Unmarshal(b, &tx) == nil && tx.Action == "update" && tx.Previous.MaintenanceVersion == m.app.S.MaintenanceVersion {
 			return true
 		}
 	}

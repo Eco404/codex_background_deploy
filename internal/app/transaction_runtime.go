@@ -99,6 +99,12 @@ func (a *App) maintenanceStatus() (*runtimeMaintenance, error) {
 	}
 	raw, err := os.ReadFile(a.transactionFile())
 	if errors.Is(err, os.ErrNotExist) {
+		if !a.RuntimeProcess && a.layoutUpgradeRequired() && a.S.MaintenanceVersion == 2 {
+			old := filepath.Join(a.P.Runtime, "maintenance", "transactions", "active.json")
+			if _, e := os.Lstat(old); e == nil || !errors.Is(e, os.ErrNotExist) {
+				return nil, errors.New("旧 4.x 部署有未完成事务；请先使用已安装程序 recover，再更新核心")
+			}
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -146,6 +152,11 @@ func (a *App) finishCompletedTransaction(id string) error {
 		if json.Unmarshal(raw, &t) != nil || t.ID != id {
 			return errors.New("安装器事务与已完成后台操作不一致，未清理")
 		}
+		if t.LayoutUpgrade != nil && t.Action == "update" {
+			if err = a.finishLayoutBackups(&t); err != nil {
+				return err
+			}
+		}
 		if err = os.Remove(a.transactionFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -157,7 +168,7 @@ func (a *App) finishCompletedTransaction(id string) error {
 	}
 	// Candidate preparation protects the previous running release. It becomes
 	// disposable rollback material only once the transaction gate is cleared.
-	if c := a.S.Components["codex-cli"]; c != nil && c.Ownership == "managed" {
+	if c := a.S.Components["codex-cli"]; a.S.MaintenanceVersion == 3 && c != nil && c.Ownership == "managed" {
 		if err := a.archiveOldCodexPackages(c); err != nil {
 			a.event("codex_release_archive_unavailable", err.Error())
 		}

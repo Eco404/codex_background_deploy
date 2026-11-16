@@ -20,7 +20,7 @@ func (a *App) maintenanceRoot() string {
 
 func (a *App) checkLayout() error {
 	if a.S.MaintenanceVersion != 3 {
-		return errors.New("此部署使用旧目录布局；请先用旧版程序卸载，再安装新版，不支持自动迁移目录布局")
+		return errors.New("此部署尚未使用当前目录布局；Go 4.x 请先更新核心，v3 及以前不提供迁移")
 	}
 	return nil
 }

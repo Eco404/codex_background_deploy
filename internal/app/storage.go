@@ -224,6 +224,10 @@ func (a *App) EnsureData() error {
 	return nil
 }
 func (a *App) Lock() (func(), error) {
+	return a.lockOperation(a.checkLayout)
+}
+
+func (a *App) lockOperation(validate func() error) (func(), error) {
 	if err := os.MkdirAll(a.P.Runtime, 0700); err != nil {
 		return nil, err
 	}
@@ -244,10 +248,15 @@ func (a *App) Lock() (func(), error) {
 		f.Close()
 		return nil, err
 	}
-	if err = a.checkLayout(); err != nil {
+	if err = validate(); err != nil {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
 		return nil, err
+	}
+	// Older 4.x deployments use different replacement journals. Only the
+	// explicit core upgrade/recovery paths may hold this lock for that layout.
+	if a.S.MaintenanceVersion != 3 {
+		return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
 	}
 	if !a.RuntimeProcess {
 		if err = a.cleanupCodexReleaseRestores(); err != nil {
