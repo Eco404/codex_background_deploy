@@ -218,7 +218,15 @@ func (a *App) Proxy(ctx context.Context, bindingID string, args []string) error 
 		if err := a.prepareRuntimeEnvironment(); err != nil {
 			return err
 		}
-		cmd := exec.CommandContext(ctx, a.S.Codex.Path, args...)
+		path := a.S.Codex.Path
+		if !executable(path) {
+			var err error
+			path, _, err = a.runtimeCodex(ctx)
+			if err != nil {
+				return err
+			}
+		}
+		cmd := exec.CommandContext(ctx, path, args...)
 		cmd.Env = a.serviceEnvironment(a.P.Home, a.S.CodexHome, nil)
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = output

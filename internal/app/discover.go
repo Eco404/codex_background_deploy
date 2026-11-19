@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -208,6 +209,7 @@ func (a *App) Discover(ctx context.Context) (Inventory, error) {
 			}
 		}
 	}
+	terminal, _ := exec.LookPath("codex")
 	seen := map[string]bool{}
 	for _, loc := range locations {
 		if err := ctx.Err(); err != nil {
@@ -229,6 +231,12 @@ func (a *App) Discover(ctx context.Context) (Inventory, error) {
 		}
 		seen[key] = true
 		candidate := Candidate{Kind: loc.kind, Path: resolved, Source: loc.source}
+		if loc.kind == "codex" {
+			candidate.Path, _ = filepath.Abs(loc.path)
+			if loc.path == terminal {
+				candidate.Source = "terminal"
+			}
+		}
 		head := readPrefix(resolved, 8192)
 		if strings.Contains(head, Marker) || bridgeEntry(head) {
 			candidate.Reason = "managed wrapper excluded to prevent recursion"

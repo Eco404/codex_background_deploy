@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -173,7 +174,7 @@ func (a *App) PlanInstall(ctx context.Context, opt InstallOptions) (Inventory, I
 		}
 	}
 	if opt.CodexPath == "" {
-		opt.CodexPath = "managed"
+		return inv, opt, errors.New("未找到兼容的 Codex CLI，请指定已有路径，或明确选择 --codex managed 安装")
 	}
 	if len(opt.Roots) == 0 {
 		return inv, opt, errors.New("请明确选择扩展目录（--extension-root）；不会自动接管所有IDE")
@@ -190,7 +191,8 @@ func (a *App) PlanInstall(ctx context.Context, opt InstallOptions) (Inventory, I
 			return inv, opt, e
 		}
 		opt.Roots[i] = p
-		if opt.CodexPath != "managed" && Within(p, opt.CodexPath) {
+		real, _ := filepath.EvalSymlinks(opt.CodexPath)
+		if opt.CodexPath != "managed" && (Within(p, opt.CodexPath) || (real != "" && Within(p, real))) {
 			return inv, opt, errors.New("不能把将被接管的扩展目录内CLI作为后台；请选择独立CLI")
 		}
 	}
@@ -259,8 +261,37 @@ func (a *App) validateCodex(ctx context.Context, path string) (Candidate, error)
 	if version == "" {
 		return Candidate{}, errors.New("Codex版本输出无法识别")
 	}
-	return Candidate{Kind: "codex", Path: real, Version: version, Source: "reused", Compatible: true}, nil
+	return Candidate{Kind: "codex", Path: p, Version: version, Source: "reused", Compatible: true}, nil
 }
+
+// A core update is run from the user's terminal and can pick up a changed PATH.
+func (a *App) refreshTerminalCodex(ctx context.Context) error {
+	cli := a.S.Codex
+	terminal, err := exec.LookPath("codex")
+	if err != nil {
+		return nil
+	}
+	real, _ := filepath.EvalSymlinks(terminal)
+	// Old installations saved the resolved release path, including releases
+	// that the external installer has since removed.
+	legacy := cli.Source == "reused" && (cli.Path == real || !executable(cli.Path) || Within(filepath.Join(a.P.Home, ".codex/packages/standalone/releases"), cli.Path))
+	if cli.Source != "terminal" && !legacy {
+		return nil
+	}
+	for _, root := range a.S.SelectedRoots {
+		if Within(root, real) {
+			return errors.New("终端 codex 指向已选择的扩展目录，请选择独立的 CLI")
+		}
+	}
+	c, err := a.validateCodex(ctx, terminal)
+	if err != nil {
+		return err
+	}
+	c.Source = "terminal"
+	a.S.Codex = c
+	return nil
+}
+
 func (a *App) Install(ctx context.Context, opt InstallOptions) (err error) {
 	a.progress("阶段 1/5 · 检查环境与安装计划")
 	_, opt, e := a.PlanInstall(ctx, opt)
@@ -383,6 +414,9 @@ func (a *App) installCoreLocked(ctx context.Context, opt InstallOptions, t *Tran
 		candidate, e = a.InstallManagedCodex(ctx, opt.CodexVersion)
 	} else {
 		candidate, e = a.validateCodex(ctx, opt.CodexPath)
+		if path, err := exec.LookPath("codex"); err == nil && path == candidate.Path {
+			candidate.Source = "terminal"
+		}
 	}
 	if e != nil {
 		return e
@@ -751,6 +785,11 @@ func (a *App) updateLocked(ctx context.Context, version string, force bool, layo
 	if layout != nil {
 		if e = a.importLayoutBackups(t); e != nil {
 			return e
+		}
+	}
+	if version == "" && layout == nil {
+		if err := a.refreshTerminalCodex(ctx); err != nil {
+			return err
 		}
 	}
 	if version != "" {

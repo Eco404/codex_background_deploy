@@ -154,7 +154,7 @@ CLI 默认使用官方源并沿用代理环境；修改仍需确认或显式 `--
 
 ## 安装与维护
 
-先运行 `inspect` 查看候选；默认优先复用已有兼容 Codex，`--codex managed` 明确下载工具管理的版本。后台方式自动选择可用 systemd，否则识别容器；可明确指定。
+先运行 `inspect` 查看候选；默认优先复用运行安装器的终端 PATH 中的兼容 Codex，保存入口路径以跟随符号链接更新。未检测到兼容 CLI 时，须指定已有路径或明确选择安装。`--codex managed` 明确下载工具管理的版本。后台方式自动选择可用 systemd，否则识别容器；可明确指定。
 
 ```bash
 ./codex-bg install --extension-root "$HOME/.vscode-server/extensions" --dry-run

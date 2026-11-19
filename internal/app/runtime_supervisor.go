@@ -19,64 +19,37 @@ import (
 
 var errRuntimeSocketActive = errors.New("runtime socket is already active")
 
-// runtimeCodex resolves the CLI on every service start. The saved candidate is
-// only a fallback; release directories are allowed to change underneath an
-// installation when Codex updates itself.
+// The terminal entry can be a symlink switched by the user's CLI updater.
 func (a *App) runtimeCodex(ctx context.Context) (string, string, error) {
-	if executable(a.S.Codex.Path) {
-		return a.S.Codex.Path, a.S.Codex.Version, nil
+	c := a.S.Codex
+	if c.Source == "terminal" {
+		env := a.serviceEnvironment(a.P.Home, a.S.CodexHome, nil)
+		probe, cancel := context.WithTimeout(ctx, runtimeTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(probe, c.Path, "--version")
+		cmd.Env = env
+		out, err := cmd.Output()
+		if err != nil {
+			return "", "", fmt.Errorf("检查终端 Codex CLI %s: %w", c.Path, err)
+		}
+		return c.Path, strings.TrimSpace(string(out)), nil
+	}
+	if executable(c.Path) {
+		return c.Path, c.Version, nil
+	}
+	if c.Source == "managed" {
+		return "", "", fmt.Errorf("已安装的 Codex CLI 入口缺失: %s", c.Path)
 	}
 	inv, err := a.Discover(ctx)
-	if err == nil {
-		var best Candidate
-		for _, c := range inv.Candidates["codex"] {
-			if !c.Compatible || !executable(c.Path) {
-				continue
-			}
-			if best.Path == "" || compareDiscoveryVersions(c.Version, best.Version) > 0 {
-				best = c
-			}
-		}
-		if best.Path != "" {
-			return best.Path, best.Version, nil
-		}
-	}
 	if err != nil {
-		return "", "", fmt.Errorf("discover Codex CLI: %w", err)
+		return "", "", err
+	}
+	for _, candidate := range inv.Candidates["codex"] {
+		if candidate.Compatible {
+			return candidate.Path, candidate.Version, nil
+		}
 	}
 	return "", "", errors.New("no compatible Codex CLI was found")
-}
-
-func compareDiscoveryVersions(a, b string) int {
-	parse := func(v string) []int {
-		m := discoveryVersion.FindStringSubmatch(v)
-		if len(m) == 0 {
-			return []int{0}
-		}
-		parts := strings.Split(m[1], ".")
-		out := make([]int, len(parts))
-		for i, p := range parts {
-			fmt.Sscanf(p, "%d", &out[i])
-		}
-		return out
-	}
-	x, y := parse(a), parse(b)
-	for i := 0; i < len(x) || i < len(y); i++ {
-		var xv, yv int
-		if i < len(x) {
-			xv = x[i]
-		}
-		if i < len(y) {
-			yv = y[i]
-		}
-		if xv != yv {
-			if xv > yv {
-				return 1
-			}
-			return -1
-		}
-	}
-	return 0
 }
 
 type runtimePID struct {

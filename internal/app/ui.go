@@ -453,7 +453,11 @@ func (m *uiModel) codexMenu() {
 		if !c.Compatible {
 			continue
 		}
-		items = append(items, m.item("复用 "+c.Version+" · "+c.Path, func(m *uiModel) tea.Cmd {
+		label := "复用 "
+		if c.Source == "terminal" {
+			label = "复用终端默认 Codex CLI · "
+		}
+		items = append(items, m.item(label+c.Version+" · "+c.Path, func(m *uiModel) tea.Cmd {
 			m.options.CodexPath = c.Path
 			m.options.CodexVersion = ""
 			m.backendMenu()
