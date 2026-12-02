@@ -160,3 +160,35 @@ func TestAttachOwnershipSaveFailureLeavesNativeEntry(t *testing.T) {
 		t.Fatal("native entry changed without durable ownership")
 	}
 }
+
+func TestAttachPatchesAccountlessForkPlacement(t *testing.T) {
+	a := engineApp(t)
+	ex := engineExtension(t, a)
+	path := filepath.Join(ex.Directory, "webview", "assets", forkPlacementAsset)
+	const suffix = "return{status:`not-ready`,reason:`execution-config-loading`};let i=DJ"
+	const stock = "if(n===void 0||r===void 0)" + suffix
+	const patched = "if(e.accountId()!=null&&(n===void 0||r===void 0))" + suffix
+	padding := strings.Repeat(" ", 2231335-len(stock))
+	for _, stage := range []string{"first attach", "extension restored", "repeat scan"} {
+		if stage != "repeat scan" {
+			engineFile(t, path, padding+stock)
+		}
+		before, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Attach(context.Background(), ex); err != nil {
+			t.Fatal(err)
+		}
+		if engineRead(t, path) != padding+patched {
+			t.Fatalf("%s: wrong fork placement condition", stage)
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stage == "repeat scan" && !os.SameFile(before, after) {
+			t.Fatal("repeat scan rewrote patched bundle")
+		}
+	}
+}

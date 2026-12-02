@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -54,7 +55,35 @@ func (a *App) hookContent(id string) []byte {
 	return []byte("#!/bin/sh\n# " + Marker + "\nexec " + shellQuote(a.P.Binary()) + " --home " + shellQuote(a.P.Home) + " --runtime " + shellQuote(a.P.Runtime) + " proxy --binding " + shellQuote(id) + " -- \"$@\"\n")
 }
 
-// Attach replaces only a stable native entry. Extension packages are public,
+const forkPlacementAsset = "app-initial-99c4646c2225.js"
+
+func (a *App) patchForkPlacement(ex Extension) error {
+	path := filepath.Join(ex.Directory, "webview", "assets", forkPlacementAsset)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The stock 26.1120.50957 bundle has this size. Reconciliation can skip
+	// reading the larger patched bundle on every scan.
+	if !info.Mode().IsRegular() || info.Size() != 2231335 {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	const original = "if(n===void 0||r===void 0)return{status:`not-ready`,reason:`execution-config-loading`};let i=DJ"
+	const fixed = "if(e.accountId()!=null&&(n===void 0||r===void 0))return{status:`not-ready`,reason:`execution-config-loading`};let i=DJ"
+	if !bytes.Contains(data, []byte(original)) {
+		return nil
+	}
+	return a.ReplaceBytes(path, bytes.Replace(data, []byte(original), []byte(fixed), 1), info.Mode().Perm())
+}
+
+// Attach connects a stable native entry and applies the matching webview fix. Extension packages are public,
 // reinstallable resources, so their original executables are never backed up.
 func (a *App) Attach(ctx context.Context, ex Extension) error {
 	if e := checkParents(ex.Entry); e != nil {
@@ -77,7 +106,7 @@ func (a *App) Attach(ctx context.Context, ex Extension) error {
 			continue
 		}
 		if h == b.Hash {
-			return nil
+			return a.patchForkPlacement(ex)
 		}
 		index = i
 		break
@@ -133,7 +162,7 @@ func (a *App) Attach(ctx context.Context, ex Extension) error {
 		return e
 	}
 	a.event("entry_attached", ex.Entry)
-	return nil
+	return a.patchForkPlacement(ex)
 }
 
 // bindingRemovable identifies our exact wrapper without following symlinks.
