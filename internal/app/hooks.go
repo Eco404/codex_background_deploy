@@ -58,7 +58,21 @@ func (a *App) hookContent(id string) []byte {
 const forkPlacementAsset = "app-initial-99c4646c2225.js"
 
 func (a *App) patchForkPlacement(ex Extension) error {
-	path := filepath.Join(ex.Directory, "webview", "assets", forkPlacementAsset)
+	const original = "if(n===void 0||r===void 0)return{status:`not-ready`,reason:`execution-config-loading`};let i=DJ"
+	const fixed = "if(e.accountId()!=null&&(n===void 0||r===void 0))return{status:`not-ready`,reason:`execution-config-loading`};let i=DJ"
+	webview := filepath.Join(ex.Directory, "webview", "assets", forkPlacementAsset)
+	if err := a.patchForkBundle(webview, 2231335, original, fixed); err != nil {
+		return err
+	}
+	if ex.Version != "26.1120.50957" && !strings.HasPrefix(ex.Version, "26.1120.50957-") {
+		return nil
+	}
+	const hostOriginal = `if(r===void 0||n===void 0)return{status:"not-ready",reason:"execution-config-loading"};let o=jit`
+	const hostFixed = `if(e.accountId()!=null&&(r===void 0||n===void 0))return{status:"not-ready",reason:"execution-config-loading"};let o=jit`
+	return a.patchForkBundle(filepath.Join(ex.Directory, "out", "extension.js"), 3425256, hostOriginal, hostFixed)
+}
+
+func (a *App) patchForkBundle(path string, stockSize int64, original, fixed string) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -68,15 +82,13 @@ func (a *App) patchForkPlacement(ex Extension) error {
 	}
 	// The stock 26.1120.50957 bundle has this size. Reconciliation can skip
 	// reading the larger patched bundle on every scan.
-	if !info.Mode().IsRegular() || info.Size() != 2231335 {
+	if !info.Mode().IsRegular() || info.Size() != stockSize {
 		return nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	const original = "if(n===void 0||r===void 0)return{status:`not-ready`,reason:`execution-config-loading`};let i=DJ"
-	const fixed = "if(e.accountId()!=null&&(n===void 0||r===void 0))return{status:`not-ready`,reason:`execution-config-loading`};let i=DJ"
 	if !bytes.Contains(data, []byte(original)) {
 		return nil
 	}
