@@ -164,20 +164,16 @@ func TestAttachOwnershipSaveFailureLeavesNativeEntry(t *testing.T) {
 func TestAttachPatchesAccountlessForkPlacement(t *testing.T) {
 	a := engineApp(t)
 	ex := engineExtension(t, a)
-	ex.Version = "26.1120.50957-linux-x64"
-	hostPath := filepath.Join(ex.Directory, "out", "extension.js")
-	const hostTail = `return{status:"not-ready",reason:"execution-config-loading"};let o=jit`
-	hostStock := "if(r===void 0||n===void 0)" + hostTail
-	hostPadding := strings.Repeat(" ", 3425256-len(hostStock))
-	path := filepath.Join(ex.Directory, "webview", "assets", forkPlacementAsset)
-	const suffix = "return{status:`not-ready`,reason:`execution-config-loading`};let i=DJ"
-	const stock = "if(n===void 0||r===void 0)" + suffix
-	const patched = "if(e.accountId()!=null&&(n===void 0||r===void 0))" + suffix
-	padding := strings.Repeat(" ", 2231335-len(stock))
+	ex.Version = "future-version"
+	hostPath := filepath.Join(ex.Directory, "out", "chunks", "fork.cjs")
+	const hostStock = "let r=h.readSetting('sidebarCustomSectionsEnabled'),n=h.readSetting('useAppServerCustomSections');if(r===void 0||n===void 0)return{status:'not-ready',reason:'execution-config-loading'}"
+	path := filepath.Join(ex.Directory, "webview", "assets", "new-name.mjs")
+	const stock = "const enabled = ctx.readSetting('useAppServerCustomSections'); const sections = ctx.readSetting('sidebarCustomSectionsEnabled'); if (sections === undefined || enabled === undefined) { return {status: 'not-ready', reason: 'execution-config-loading'} }"
+	patched := strings.Replace(stock, "sections === undefined || enabled === undefined", "ctx.accountId()!=null&&(sections === undefined || enabled === undefined)", 1)
 	for _, stage := range []string{"first attach", "extension restored", "repeat scan"} {
 		if stage != "repeat scan" {
-			engineFile(t, path, padding+stock)
-			engineFile(t, hostPath, hostPadding+hostStock)
+			engineFile(t, path, stock)
+			engineFile(t, hostPath, hostStock)
 		}
 		before, err := os.Stat(path)
 		if err != nil {
@@ -186,10 +182,10 @@ func TestAttachPatchesAccountlessForkPlacement(t *testing.T) {
 		if err := a.Attach(context.Background(), ex); err != nil {
 			t.Fatal(err)
 		}
-		if engineRead(t, hostPath) != hostPadding+"if(e.accountId()!=null&&(r===void 0||n===void 0))"+hostTail {
+		if engineRead(t, hostPath) != strings.Replace(hostStock, "if(r===void 0||n===void 0)", "if(h.accountId()!=null&&(r===void 0||n===void 0))", 1) {
 			t.Fatalf("%s: host fork placement was not patched", stage)
 		}
-		if engineRead(t, path) != padding+patched {
+		if engineRead(t, path) != patched {
 			t.Fatalf("%s: wrong fork placement condition", stage)
 		}
 		after, err := os.Stat(path)

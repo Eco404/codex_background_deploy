@@ -3,10 +3,11 @@ package app
 import (
 	"context"
 	"io"
+	"os"
 	"time"
 )
 
-const Version = "4.4.4"
+const Version = "4.4.5"
 const Marker = "codex-bg managed extension entry v4"
 
 type Paths struct{ Home, Installer, Data, Runtime, Socket string }
@@ -111,6 +112,7 @@ type ComponentOptions struct {
 	Yes, DryRun                                        bool
 }
 type App struct {
+	forkScan map[string]os.FileInfo
 	// RuntimeProcess separates autonomous service activity from installer work.
 	RuntimeProcess bool
 	Network        NetworkOptions
