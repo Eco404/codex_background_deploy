@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const Version = "4.4.5"
+const Version = "4.4.6"
 const Marker = "codex-bg managed extension entry v4"
 
 type Paths struct{ Home, Installer, Data, Runtime, Socket string }

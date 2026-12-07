@@ -148,7 +148,7 @@ func TestRuntimeProxyEOFAndProtocol(t *testing.T) {
 	reader, writer := io.Pipe()
 	output := &runtimeTestWriter{notify: make(chan struct{}, 1)}
 	result := make(chan error, 1)
-	go func() { result <- runtimeProxyStreams(ctx, c, reader, output) }()
+	go func() { result <- runtimeProxyStreams(ctx, c, reader, output, nil, false) }()
 	if _, err = io.WriteString(writer, "{\"id\":1,\"method\":\"initialize\",\"params\":{}}\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestRuntimeProxyOutputError(t *testing.T) {
 	r, w := io.Pipe()
 	defer w.Close()
 	broken := errors.New("broken pipe")
-	if err = runtimeProxyStreams(ctx, c, r, &runtimeTestWriter{err: broken}); !errors.Is(err, broken) {
+	if err = runtimeProxyStreams(ctx, c, r, &runtimeTestWriter{err: broken}, nil, false); !errors.Is(err, broken) {
 		t.Fatalf("want output error, got %v", err)
 	}
 }

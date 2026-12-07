@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -245,13 +246,10 @@ func (a *App) Proxy(ctx context.Context, bindingID string, args []string) error 
 		return err
 	}
 	defer c.CloseNow()
-	return runtimeProxyStreams(ctx, c, os.Stdin, output, audit)
+	return runtimeProxyStreams(ctx, c, os.Stdin, output, audit, bindingID != "" && bindingID != "codexapp")
 }
-func runtimeProxyStreams(ctx context.Context, c *websocket.Conn, input io.ReadCloser, output io.Writer, audits ...*runtimeAudit) error {
-	var audit *runtimeAudit
-	if len(audits) > 0 {
-		audit = audits[0]
-	}
+func runtimeProxyStreams(ctx context.Context, c *websocket.Conn, input io.ReadCloser, output io.Writer, audit *runtimeAudit, extension bool) error {
+	var paginate atomic.Bool
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer c.CloseNow()
@@ -267,6 +265,9 @@ func runtimeProxyStreams(ctx context.Context, c *websocket.Conn, input io.ReadCl
 			line := scanner.Bytes()
 			if len(strings.TrimSpace(string(line))) == 0 {
 				continue
+			}
+			if paginate.Load() {
+				line = paginateThreadStart(line)
 			}
 			seq := audit.observe("client_to_server", line)
 			started := time.Now()
@@ -293,6 +294,12 @@ func runtimeProxyStreams(ctx context.Context, c *websocket.Conn, input io.ReadCl
 			if kind != websocket.MessageText {
 				results <- outcome{errors.New("unexpected binary app-server frame"), "binary_frame"}
 				return
+			}
+			if extension {
+				if supported, initialized := paginatedServer(data); initialized {
+					paginate.Store(supported)
+					extension = false
+				}
 			}
 			seq := audit.observe("server_to_client", data)
 			data = append(data, '\n')

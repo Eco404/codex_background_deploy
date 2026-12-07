@@ -146,7 +146,7 @@ func TestRuntimeAuditUnparseableOrLargeFramesStillForward(t *testing.T) {
 	sink := &auditBuffer{}
 	audit := newRuntimeAudit(sink, "extension", nil)
 	result := make(chan error, 1)
-	go func() { result <- runtimeProxyStreams(ctx, c, in, writer, audit); writer.Close() }()
+	go func() { result <- runtimeProxyStreams(ctx, c, in, writer, audit, false); writer.Close() }()
 	scanner := bufio.NewScanner(out)
 	scanner.Buffer(make([]byte, 4096), runtimeAuditFrameLimit*2)
 	for _, frame := range frames {
@@ -207,7 +207,7 @@ func TestRuntimeProxyTwoWindowsSameIDsAndIndependentDisconnect(t *testing.T) {
 		sink := &auditBuffer{}
 		audit := newRuntimeAudit(sink, "same-binding", nil)
 		x := &window{w, bufio.NewScanner(out), make(chan error, 1), audit, sink}
-		go func() { x.result <- runtimeProxyStreams(ctx, c, r, writer, audit); writer.Close() }()
+		go func() { x.result <- runtimeProxyStreams(ctx, c, r, writer, audit, false); writer.Close() }()
 		return x
 	}
 	w1, w2 := open(), open()
