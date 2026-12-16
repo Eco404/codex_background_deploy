@@ -18,7 +18,7 @@ type replacementRecord struct {
 
 // Write-ahead record covers the short-lived adjacent-file exception. The caller
 // holds the management lock, so a later operation can safely clean an interrupted write.
-func (a *App) replaceReader(path string, src io.Reader, mode os.FileMode) error {
+func (a *App) replaceReader(path string, src io.Reader, mode os.FileMode, publish func(string, string) error) error {
 	if e := a.EnsureData(); e != nil {
 		return e
 	}
@@ -62,7 +62,7 @@ func (a *App) replaceReader(path string, src io.Reader, mode os.FileMode) error 
 	if e = f.Close(); e != nil {
 		return e
 	}
-	if e = os.Rename(tmp, path); e != nil {
+	if e = publish(tmp, path); e != nil {
 		return e
 	}
 	finished = true
@@ -74,7 +74,7 @@ func (a *App) replaceReader(path string, src io.Reader, mode os.FileMode) error 
 	return d.Sync()
 }
 func (a *App) ReplaceBytes(path string, b []byte, mode os.FileMode) error {
-	return a.replaceReader(path, strings.NewReader(string(b)), mode)
+	return a.replaceReader(path, strings.NewReader(string(b)), mode, os.Rename)
 }
 func (a *App) ReplaceFile(src, dst string, mode os.FileMode) error {
 	f, e := os.Open(src)
@@ -82,7 +82,7 @@ func (a *App) ReplaceFile(src, dst string, mode os.FileMode) error {
 		return e
 	}
 	defer f.Close()
-	return a.replaceReader(dst, f, mode)
+	return a.replaceReader(dst, f, mode, os.Rename)
 }
 func (a *App) cleanupReplacements() error {
 	dir := filepath.Join(a.maintenanceRoot(), "transactions", "replacements")

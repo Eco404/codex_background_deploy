@@ -275,6 +275,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	a.Network = network
 	opt.ComponentOptions = map[string]app.ComponentOptions{}
+	if opt.InstallsCodex() {
+		opt.ComponentOptions["codex-cli"] = app.ComponentOptions{Shell: cop.Shell, ShellIntegration: cop.ShellIntegration}
+	}
 	for _, name := range opt.Components {
 		opt.ComponentOptions[name] = cop
 	}
@@ -497,7 +500,8 @@ const help = `Codex 后台管理 4.2
 全局参数（命令前）：--home DIR --installer-dir DIR --runtime DIR
 
 inspect [--json] | status | doctor | logs
-install --extension-root DIR [--codex PATH|managed] [--backend auto|systemd|container]
+install --extension-root DIR [--codex PATH|managed|standalone] [--backend auto|systemd|container]
+  managed 使用 npm 全局安装，standalone 使用独立版。两者默认最新，可传 --version 指定版本。
   [--entrypoint-dir DIR] [--component NAME] [--linger] [--no-auto-restart] [--dry-run] [--yes]
   [--codex-proxy http(s)://HOST:PORT] [--ide-settings /absolute/settings.json]
   崩溃后默认最多自动重启 5 次；--no-auto-restart 关闭部署的自动恢复
@@ -515,7 +519,7 @@ record-socket-owner [--yes] # 不重启，仅校验并登记当前 socket 归属
 uninstall [--yes] [--force]
 component install|update|configure|start|stop|repair|uninstall|status|plan NAME [--path PATH] [--version VERSION]
   [--shell bash|zsh | --no-shell] [--password-file FILE] [--port PORT] [--configure] [--dry-run] [--yes]
-  configure node|miniconda: 配置或修复终端集成，--no-shell 关闭
+  configure codex-cli|node|miniconda: 配置或修复终端集成，--no-shell 关闭
   install branding [--media-dir DIR]: 替换 code-server 容器图标
   update codexapp: 版本留空查询最新版；保留密码、端口与桥接，失败恢复原版本
   update/uninstall codexapp --manage-external: 明确允许修改已复用的专用 npm 安装

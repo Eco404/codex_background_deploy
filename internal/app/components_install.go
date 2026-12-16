@@ -161,10 +161,10 @@ func (a *App) installConda(ctx context.Context, c *Component, opt ComponentOptio
 }
 func (a *App) installCodex(ctx context.Context, c *Component, version string) error {
 	if version == "" {
-		version = "0.153.4"
+		version = "latest"
 	}
-	if !componentVersion.MatchString(version) {
-		return errors.New("Codex requires a fixed version")
+	if version != "latest" && !componentVersion.MatchString(version) {
+		return errors.New("请输入 Codex CLI 版本号或 latest")
 	}
 	version = strings.TrimPrefix(version, "v")
 	if a.Network.UseMirrors {
@@ -194,14 +194,15 @@ func (a *App) installCodex(ctx context.Context, c *Component, version string) er
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(b)) != "codex-cli "+version {
+	actual, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "codex-cli ")
+	if !ok || !componentVersion.MatchString(actual) || (version != "latest" && actual != version) {
 		return errors.New("installed Codex version mismatch")
 	}
-	c.Version = version
+	c.Version = actual
 	return nil
 }
 func shellComponent(name string) bool {
-	return name == "node" || name == "miniconda"
+	return name == "node" || name == "miniconda" || name == "codex-cli"
 }
 
 func detectShell() string {
@@ -235,6 +236,9 @@ func (opt ComponentOptions) shellTarget() (string, error) {
 }
 
 func canConfigureShell(c *Component) bool {
+	if c != nil && c.Name == "codex-cli" {
+		return (c.Ownership == "managed" || c.Options["npm"] != "") && c.Status == "installed"
+	}
 	return c != nil && shellComponent(c.Name) && (c.Status == "installed" ||
 		(c.Status == "failed" && c.Ownership == "managed" && c.Version != ""))
 }
@@ -262,9 +266,13 @@ func (opt ComponentOptions) shellSummary() string {
 
 func (a *App) configureShell(ctx context.Context, c *Component, opt ComponentOptions) error {
 	if !canConfigureShell(c) {
-		return errors.New("请先完成 Node 或 Miniconda 安装")
+		return errors.New("请先完成 Node、Miniconda 或本工具提供的 Codex CLI 安装")
 	}
-	output, err := a.componentRun(ctx, nil, a.componentBinary(c.Name), "--version")
+	var env map[string]string
+	if c.Options["npm"] != "" {
+		env = map[string]string{"PATH": strings.Join(codexBinDirs(c), ":") + ":" + os.Getenv("PATH")}
+	}
+	output, err := a.componentRun(ctx, env, a.componentBinary(c.Name), "--version")
 	if err != nil {
 		return err
 	}
@@ -330,7 +338,19 @@ func (a *App) integrateShell(c *Component, shell string) error {
 		return errors.New("existing shell block has no ownership record")
 	}
 	bin := filepath.Dir(a.componentBinary(c.Name))
-	block := "\n" + begin + "\nexport PATH=" + shellQuote(bin) + ":\"$PATH\"\n"
+	block := "\n" + begin + "\n"
+	if c.Name == "codex-cli" {
+		// Keep any existing terminal CLI first, even after reloading the profile.
+		for _, dir := range codexBinDirs(c) {
+			block += fmt.Sprintf(`case ":$PATH:" in
+  *%s*) ;;
+  *) export PATH="$PATH":%s ;;
+esac
+`, shellQuote(":"+dir+":"), shellQuote(dir))
+		}
+	} else {
+		block += "export PATH=" + shellQuote(bin) + ":\"$PATH\"\n"
+	}
 	if c.Name == "miniconda" {
 		prefix := filepath.Join(c.Path, "runtime")
 		if c.Ownership == "reused" {

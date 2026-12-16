@@ -9,6 +9,38 @@ import (
 	"testing"
 )
 
+func TestReinstallDiscoversDetachedExtension(t *testing.T) {
+	a := componentTestApp(t)
+	ctx := context.Background()
+	root := filepath.Join(a.P.Home, ".local/share/code-server/extensions")
+	dir := filepath.Join(root, "openai.chatgpt-1.0-linux-x64")
+	entry := filepath.Join(dir, "bin/linux-x86_64/codex")
+	engineFile(t, filepath.Join(dir, "package.json"), `{"publisher":"openai","name":"chatgpt"}`)
+	engineFile(t, entry, "original")
+	a.S.SelectedRoots = []string{root}
+	if err := a.Attach(ctx, Extension{Root: root, Directory: dir, Entry: entry}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DetachRoot(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := a.Discover(ctx)
+	if err != nil || !hasString(inv.ExtensionRoots, root) || len(inv.Extensions) != 1 || !inv.Extensions[0].MissingEntry {
+		t.Fatalf("missing detached extension: %v %v", inv.Extensions, err)
+	}
+	m := &uiModel{app: a, inventory: inv}
+	m.installWizard()
+	if !hasString(m.roots, root) || m.selected[root] {
+		t.Fatal("extension root must be listed and unchecked")
+	}
+	if err := a.Attach(ctx, inv.Extensions[0]); err != nil {
+		t.Fatal(err)
+	}
+	if !executable(entry) || len(a.S.Bindings) != 1 || engineRead(t, entry) != string(a.hookContent(a.S.Bindings[0].ID)) {
+		t.Fatal("reinstall failed to recreate bridge")
+	}
+}
+
 func TestHooksContinueAfterInstallerDirectoryDeleted(t *testing.T) {
 	a := engineApp(t)
 	ex := engineExtension(t, a)

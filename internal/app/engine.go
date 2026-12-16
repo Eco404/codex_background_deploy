@@ -139,6 +139,17 @@ func (a *App) checkManaged() error {
 	}
 	return nil
 }
+func (opt InstallOptions) InstallsCodex() bool {
+	return opt.CodexPath == "managed" || opt.CodexPath == "standalone"
+}
+
+func (opt InstallOptions) codexShellOptions() ComponentOptions {
+	if options, ok := opt.ComponentOptions["codex-cli"]; ok {
+		return options
+	}
+	return ComponentOptions{ShellIntegration: true}
+}
+
 func (a *App) PlanInstall(ctx context.Context, opt InstallOptions) (Inventory, InstallOptions, error) {
 	inv, e := a.Discover(ctx)
 	if e != nil {
@@ -174,7 +185,7 @@ func (a *App) PlanInstall(ctx context.Context, opt InstallOptions) (Inventory, I
 		}
 	}
 	if opt.CodexPath == "" {
-		return inv, opt, errors.New("未找到兼容的 Codex CLI，请指定已有路径，或明确选择 --codex managed 安装")
+		return inv, opt, errors.New("未找到兼容的 Codex CLI，请指定已有路径，或用 --codex managed 通过 npm 全局安装")
 	}
 	if len(opt.Roots) == 0 {
 		return inv, opt, errors.New("请明确选择扩展目录（--extension-root）；不会自动接管所有IDE")
@@ -192,11 +203,19 @@ func (a *App) PlanInstall(ctx context.Context, opt InstallOptions) (Inventory, I
 		}
 		opt.Roots[i] = p
 		real, _ := filepath.EvalSymlinks(opt.CodexPath)
-		if opt.CodexPath != "managed" && (Within(p, opt.CodexPath) || (real != "" && Within(p, real))) {
+		if !opt.InstallsCodex() && (Within(p, opt.CodexPath) || (real != "" && Within(p, real))) {
 			return inv, opt, errors.New("不能把将被接管的扩展目录内CLI作为后台；请选择独立CLI")
 		}
 	}
 	fmt.Fprintf(a.Out, "后台: %s\nCodex: %s\n运行数据: %s\n安装器资料: %s\n", opt.Backend, opt.CodexPath, a.P.Runtime, a.P.Data)
+	if opt.InstallsCodex() {
+		options := opt.codexShellOptions()
+		if _, err := options.shellTarget(); err != nil {
+			return inv, opt, err
+		}
+		fmt.Fprintln(a.Out, a.codexInstallSummary(inv, opt))
+		fmt.Fprintln(a.Out, "Codex CLI · "+options.shellSummary())
+	}
 	if opt.NoAutoRestart {
 		fmt.Fprintln(a.Out, "崩溃后自动重启: 关闭；异常退出后等待手动启动")
 	} else {
@@ -326,6 +345,19 @@ func (a *App) Install(ctx context.Context, opt InstallOptions) (err error) {
 	return a.installExtras(ctx, opt)
 }
 func (a *App) installExtras(ctx context.Context, opt InstallOptions) error {
+	if opt.InstallsCodex() && canConfigureShell(a.S.Components["codex-cli"]) {
+		options := opt.codexShellOptions()
+		if options.ShellIntegration {
+			options.Yes = true
+			a.progress("配置 Codex CLI 终端入口")
+			if err := a.ManagedComponent(ctx, "configure", "codex-cli", options); err != nil {
+				return fmt.Errorf("核心已就绪，Codex CLI 终端配置失败：%w", err)
+			}
+			if a.S.Components["codex-cli"].Options["shell_file"] != "" {
+				a.progress("重新打开终端后可使用 codex 命令")
+			}
+		}
+	}
 	for _, name := range opt.Components {
 		a.progress("可选组件 · %s", name)
 		co, ok := opt.ComponentOptions[name]
@@ -423,7 +455,12 @@ func (a *App) installCoreLocked(ctx context.Context, opt InstallOptions, t *Tran
 	var e error
 	candidate := Candidate{}
 	a.progress("阶段 2/5 · 准备 Codex 运行环境")
-	if opt.CodexPath == "managed" {
+	if opt.InstallsCodex() {
+		if opt.CodexPath == "managed" && a.S.Components["codex-cli"] == nil {
+			if err := a.installGlobalCodex(ctx, opt.CodexVersion, opt.ComponentOptions["node"]); err != nil {
+				return err
+			}
+		}
 		candidate, e = a.InstallManagedCodex(ctx, opt.CodexVersion)
 	} else {
 		candidate, e = a.validateCodex(ctx, opt.CodexPath)
@@ -436,10 +473,14 @@ func (a *App) installCoreLocked(ctx context.Context, opt InstallOptions, t *Tran
 	}
 	a.S.Codex = candidate
 	a.progress("阶段 3/5 · 写入运行程序与后台配置")
+	if err := os.MkdirAll(a.S.CodexHome, 0700); err != nil {
+		return fmt.Errorf("创建 Codex 用户目录：%w", err)
+	}
 	a.S.Backend = opt.Backend
 	a.S.EntrypointDir = opt.EntrypointDir
 	a.S.Installer = a.P.Installer
 	a.S.SelectedRoots = append([]string{}, opt.Roots...)
+	a.S.PreviousRoots = nil
 	autoRestart := !opt.NoAutoRestart
 	a.S.AutoRestart = &autoRestart
 	if e = a.Save(); e != nil {
@@ -968,7 +1009,8 @@ func (a *App) Uninstall(ctx context.Context, force bool) error {
 	if _, e = a.setRuntimeIntent("stopped", "uninstalling", "", false); e != nil {
 		return e
 	}
-	for _, r := range append([]string{}, a.S.SelectedRoots...) {
+	a.S.PreviousRoots = append([]string{}, a.S.SelectedRoots...)
+	for _, r := range a.S.PreviousRoots {
 		if e = a.DetachRoot(ctx, r); e != nil {
 			return e
 		}

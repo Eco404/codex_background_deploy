@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -34,6 +35,14 @@ func scanRoot(root string) ([]Extension, error) {
 			}
 			entry := filepath.Join(dir, "bin", p.Name(), "codex")
 			i, e := os.Lstat(entry)
+			if os.IsNotExist(e) && strings.HasPrefix(p.Name(), "linux-") {
+				var pkg struct{ Publisher, Name string }
+				raw, err := os.ReadFile(filepath.Join(dir, "package.json"))
+				if err == nil && json.Unmarshal(raw, &pkg) == nil && strings.EqualFold(pkg.Publisher, "openai") && pkg.Name == "chatgpt" {
+					out = append(out, Extension{Root: root, Directory: dir, Entry: entry, Version: strings.TrimPrefix(x.Name(), "openai.chatgpt-"), MissingEntry: true})
+				}
+				continue
+			}
 			if e != nil || !i.Mode().IsRegular() {
 				continue
 			}
@@ -61,6 +70,9 @@ func (a *App) Attach(ctx context.Context, ex Extension) error {
 		return e
 	}
 	initial, e := os.Lstat(ex.Entry)
+	if ex.MissingEntry && os.IsNotExist(e) {
+		return a.writeBinding(ex, -1, "", 0755)
+	}
 	if e != nil {
 		return e
 	}
@@ -108,6 +120,10 @@ func (a *App) Attach(ctx context.Context, ex Extension) error {
 	if current, e := Hash(ex.Entry); e != nil || current != h {
 		return fmt.Errorf("扩展入口仍在变化，稍后重试: %s", ex.Entry)
 	}
+	return a.writeBinding(ex, index, h, stable.Mode().Perm())
+}
+
+func (a *App) writeBinding(ex Extension, index int, originalHash string, mode os.FileMode) error {
 	if e := a.EnsureData(); e != nil {
 		return e
 	}
@@ -122,14 +138,18 @@ func (a *App) Attach(ctx context.Context, ex Extension) error {
 	} else {
 		a.S.Bindings = append(a.S.Bindings, binding)
 	}
-	if e = a.Save(); e != nil {
+	if e := a.Save(); e != nil {
 		a.S.Bindings = previous
 		return e
 	}
-	if current, e := Hash(ex.Entry); e != nil || current != h {
+	if originalHash == "" {
+		// Publish only while the entry is absent. The extension may have updated.
+		if err := a.replaceReader(ex.Entry, strings.NewReader(string(content)), mode, os.Link); err != nil {
+			return err
+		}
+	} else if current, e := Hash(ex.Entry); e != nil || current != originalHash {
 		return fmt.Errorf("扩展入口仍在变化，稍后重试: %s", ex.Entry)
-	}
-	if e = a.ReplaceBytes(ex.Entry, content, stable.Mode().Perm()); e != nil {
+	} else if e = a.ReplaceBytes(ex.Entry, content, mode); e != nil {
 		return e
 	}
 	a.event("entry_attached", ex.Entry)
@@ -243,6 +263,9 @@ func (a *App) Reconcile(ctx context.Context) error {
 			continue
 		}
 		for _, ex := range exts {
+			if ex.MissingEntry {
+				continue
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()

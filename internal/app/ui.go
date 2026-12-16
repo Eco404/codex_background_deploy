@@ -400,6 +400,10 @@ func (m *uiModel) installWizard() {
 	m.selected = map[string]bool{}
 	m.roots = nil
 	seen := map[string]bool{}
+	for _, root := range m.inventory.ExtensionRoots {
+		seen[root] = true
+		m.roots = append(m.roots, root)
+	}
 	for _, ext := range m.inventory.Extensions {
 		if !seen[ext.Root] {
 			seen[ext.Root] = true
@@ -417,7 +421,14 @@ func (m *uiModel) rootMenu() {
 		if m.selected[root] {
 			mark = "[x] "
 		}
-		items = append(items, m.item(mark+root, func(m *uiModel) tea.Cmd { m.selected[root] = !m.selected[root]; m.rootMenu(); return nil }))
+		label := mark + root
+		for _, ex := range m.inventory.Extensions {
+			if ex.Root == root && ex.MissingEntry {
+				label += "（安装时补建 Codex 入口）"
+				break
+			}
+		}
+		items = append(items, m.item(label, func(m *uiModel) tea.Cmd { m.selected[root] = !m.selected[root]; m.rootMenu(); return nil }))
 	}
 	items = append(items, m.item("添加扩展根目录", func(m *uiModel) tea.Cmd {
 		return m.ask("扩展根目录绝对路径", func(m *uiModel, s string) tea.Cmd {
@@ -475,14 +486,27 @@ func (m *uiModel) codexMenu() {
 			m.backendMenu()
 			return nil
 		})
-	}), m.item("安装 Codex CLI", func(m *uiModel) tea.Cmd {
-		return m.ask("Codex CLI 版本（空白为默认版本）", func(m *uiModel, s string) tea.Cmd {
-			m.options.CodexPath = "managed"
-			m.options.CodexVersion = s
+	}))
+	if c := m.app.S.Components["codex-cli"]; c != nil && c.Status == "installed" {
+		items = append(items, m.item("使用已登记的 Codex CLI · "+m.app.componentBinary("codex-cli"), func(m *uiModel) tea.Cmd {
+			m.options.CodexPath, m.options.CodexVersion = "managed", ""
 			m.backendMenu()
 			return nil
-		})
-	}))
+		}))
+	} else {
+		for _, method := range []struct{ path, label string }{
+			{"managed", "安装 Codex CLI（npm 全局安装）"},
+			{"standalone", "安装 Codex CLI（独立版）"},
+		} {
+			items = append(items, m.item(method.label, func(m *uiModel) tea.Cmd {
+				return m.ask("Codex CLI 版本（留空使用最新版）", func(m *uiModel, s string) tea.Cmd {
+					m.options.CodexPath, m.options.CodexVersion = method.path, s
+					m.backendMenu()
+					return nil
+				})
+			}))
+		}
+	}
 	m.menu("安装 · Codex CLI 运行时（优先复用兼容候选）", uiShow((*uiModel).rootMenu), items...)
 }
 func (m *uiModel) backendMenu() {
@@ -549,6 +573,16 @@ func (m *uiModel) installComponents() {
 		m.installComponents()
 		return nil
 	})}
+	if m.options.InstallsCodex() {
+		options := m.options.codexShellOptions()
+		items = append(items, m.item("Codex CLI · "+options.shellSummary(), func(m *uiModel) tea.Cmd {
+			m.component = "codex-cli"
+			m.componentAction = "install"
+			m.componentForInstall = true
+			m.componentOptions = options
+			return m.shellMenu()
+		}))
+	}
 	proxyMark := "[ ] "
 	if m.options.CodexProxy != nil {
 		proxyMark = "[x] "
@@ -605,6 +639,10 @@ func (m *uiModel) installComponents() {
 	items = append(items, m.item("预览并确认", func(m *uiModel) tea.Cmd {
 		return m.withNetwork(func(m *uiModel) tea.Cmd {
 			description := fmt.Sprintf("操作：安装\n方式：%s\nCodex：%s 版本：%s\n扩展目录：\n  %s\n可选组件：%v", m.options.Backend, m.options.CodexPath, m.options.CodexVersion, strings.Join(m.options.Roots, "\n  "), m.options.Components)
+			if m.options.InstallsCodex() {
+				description += "\n" + m.app.codexInstallSummary(m.inventory, m.options)
+				description += "\nCodex CLI · " + m.options.codexShellOptions().shellSummary()
+			}
 			if m.options.Backend == "systemd" {
 				if m.options.Linger {
 					description += "\nlinger：启用（开机无需登录即可启动，注销后继续运行）"
@@ -661,6 +699,9 @@ func (m *uiModel) installComponents() {
 	m.menu("安装 · 后台保护与可选组件（核心不依赖 Node）", uiShow((*uiModel).backendMenu), items...)
 }
 func componentLabel(name string) string {
+	if name == "codex-cli" {
+		return "Codex CLI"
+	}
 	if name == "branding" {
 		return "code-server 图标替换 (branding)"
 	}
@@ -673,6 +714,9 @@ func componentLabel(name string) string {
 func (m *uiModel) components() {
 	items := []uiItem{}
 	names := m.componentNames()
+	if canConfigureShell(m.app.S.Components["codex-cli"]) {
+		names = append([]string{"codex-cli"}, names...)
+	}
 	for _, name := range names {
 		name := name
 		items = append(items, m.item(componentLabel(name), func(m *uiModel) tea.Cmd {
@@ -704,6 +748,9 @@ func (m *uiModel) componentMenu() {
 		}
 		if canConfigureShell(c) {
 			actions = append([]string{"configure"}, actions...)
+		}
+		if m.component == "codex-cli" && m.app.S.Installed {
+			actions = []string{"configure"}
 		}
 	}
 	for _, action := range actions {
@@ -894,7 +941,7 @@ func (m *uiModel) componentConfirm() tea.Cmd {
 
 func (m *uiModel) shellMenu() tea.Cmd {
 	back := uiShow((*uiModel).componentCandidates)
-	if m.componentAction == "configure" {
+	if m.componentAction == "configure" || m.component == "codex-cli" {
 		back = m.componentParent()
 	}
 	mark := "[ ] "
@@ -919,6 +966,9 @@ func (m *uiModel) shellMenu() tea.Cmd {
 	items = append(items, m.item("继续预览", func(m *uiModel) tea.Cmd { return m.finishComponentOptions() }))
 	m.menu("组件 · shell 集成", back, items...)
 	m.note = m.componentOptions.shellSummary()
+	if m.component == "codex-cli" {
+		m.note = "Codex CLI · " + m.note
+	}
 	return nil
 }
 func (m *uiModel) codexAppNodeReady() bool {
@@ -981,6 +1031,9 @@ func (m *uiModel) finishComponentOptions() tea.Cmd {
 		detail := fmt.Sprintf("组件 %s · %s\n路径：%s\n版本：%s\n端口：%s\n同时安装 Node：%v", name, action, opts.Path, opts.Version, opts.Port, opts.InstallNode)
 		if shellComponent(name) && (action == "install" || action == "configure") || opts.InstallNode {
 			detail += "\n" + opts.shellSummary()
+		}
+		if name == "codex-cli" && action == "configure" {
+			detail = "Codex CLI · " + opts.shellSummary() + "\n命令路径：" + m.app.componentBinary(name) + "\n重新打开终端后生效。"
 		}
 		if name == "branding" {
 			media := opts.MediaDir

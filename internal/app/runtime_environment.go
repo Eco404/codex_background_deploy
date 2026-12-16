@@ -26,7 +26,11 @@ func (a *App) serviceEnvironment(home, codexHome string, extra map[string]string
 	}
 	if a.S.Codex.Source == "terminal" {
 		// npm launchers use /usr/bin/env node, including in systemd services.
-		env["PATH"] = filepath.Dir(a.S.Codex.Path) + string(os.PathListSeparator) + env["PATH"]
+		dirs := []string{filepath.Dir(a.S.Codex.Path)}
+		if cli := a.S.Components["codex-cli"]; cli != nil && cli.Path == a.S.Codex.Path && cli.Options["npm"] != "" {
+			dirs = codexBinDirs(cli)
+		}
+		env["PATH"] = strings.Join(dirs, ":") + ":" + env["PATH"]
 	}
 	for key, value := range extra {
 		env[key] = value

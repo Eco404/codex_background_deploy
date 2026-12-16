@@ -104,7 +104,9 @@ func (a *App) componentRunOutput(ctx context.Context, env map[string]string, str
 }
 
 func commandOutput(cmd *exec.Cmd) ([]byte, error) {
-	if len(cmd.Args) != 2 || cmd.Args[1] != "--version" {
+	version := len(cmd.Args) == 2 && cmd.Args[1] == "--version"
+	prefix := len(cmd.Args) == 3 && cmd.Args[1] == "prefix" && cmd.Args[2] == "-g"
+	if !version && !prefix {
 		return cmd.CombinedOutput()
 	}
 	// Startup warnings can contain unrelated version numbers.
@@ -215,7 +217,7 @@ func (a *App) ComponentAction(ctx context.Context, action, name string, opt Comp
 			return a.configureShell(ctx, a.S.Components[name], opt)
 		}
 		if name != "codexapp" {
-			return errors.New("仅 CodexApp、Node 和 Miniconda 支持配置")
+			return errors.New("仅 CodexApp、Codex CLI、Node 和 Miniconda 支持配置")
 		}
 		return a.configureCodexApp(ctx, a.S.Components[name], opt)
 	case "repair":
@@ -257,7 +259,16 @@ func (a *App) ComponentAction(ctx context.Context, action, name string, opt Comp
 	if name == "marketplace" {
 		return a.installMarketplace(ctx)
 	}
+	if name == "codex-cli" && (opt.Path == "" || opt.Path == "managed") {
+		if err := a.installGlobalCodex(ctx, opt.Version, ComponentOptions{}); err != nil {
+			return err
+		}
+		return a.finishShell(a.S.Components[name], opt)
+	}
 	forceManaged := opt.Path == "managed"
+	if name == "codex-cli" && opt.Path == "standalone" {
+		forceManaged = true
+	}
 	if forceManaged {
 		opt.Path = ""
 	}
@@ -387,7 +398,7 @@ func (a *App) reuseComponent(ctx context.Context, name string, opt ComponentOpti
 	if name == "codexapp" && (opt.PasswordFile != "" || opt.Configure) {
 		return a.configureCodexApp(ctx, c, opt)
 	}
-	if opt.ShellIntegration && shellComponent(name) {
+	if opt.ShellIntegration && shellComponent(name) && name != "codex-cli" {
 		return a.finishShell(c, opt)
 	}
 	return nil
@@ -435,7 +446,7 @@ func (a *App) InstallManagedCodex(ctx context.Context, version string) (Candidat
 			return Candidate{}, err
 		}
 	}
-	err := a.ComponentAction(ctx, "install", "codex-cli", ComponentOptions{Version: version, Yes: true})
+	err := a.ComponentAction(ctx, "install", "codex-cli", ComponentOptions{Path: "standalone", Version: version, Yes: true})
 	if err != nil {
 		return Candidate{}, err
 	}
@@ -459,6 +470,9 @@ func (a *App) InstallManagedCodex(ctx context.Context, version string) (Candidat
 	source := "managed"
 	if c.Ownership == "reused" {
 		source = "reused"
+		if c.Options["npm"] != "" {
+			source = "terminal"
+		}
 	}
 	return Candidate{Kind: "codex", Path: p, Version: c.Version, Source: source, Compatible: true}, nil
 }
@@ -547,6 +561,9 @@ func (a *App) removeComponent(ctx context.Context, name string) error {
 		return errors.New("core still uses this Codex CLI")
 	}
 	if name == "node" {
+		if cli := a.S.Components["codex-cli"]; cli != nil && Within(c.Path, cli.Options["node"]) {
+			return errors.New("Codex CLI 仍在使用此 Node")
+		}
 		if app := a.S.Components["codexapp"]; app != nil && strings.HasPrefix(app.Options["node"], c.Path+string(os.PathSeparator)) {
 			return errors.New("CodexApp still uses this Node")
 		}

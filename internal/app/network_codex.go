@@ -27,12 +27,30 @@ func (a *App) installCodexFromRegistry(ctx context.Context, c *Component, versio
 	if runtime.GOOS != "linux" {
 		return errors.New("mirrored native Codex installation currently supports Linux")
 	}
+	registry := strings.TrimRight(a.Network.normalized().NPMRegistry, "/")
+	if version == "latest" {
+		metadataPath := filepath.Join(a.P.Data, "cache", "codex-latest.json")
+		if err := a.componentDownload(ctx, registry+"/@openai%2fcodex/latest", metadataPath); err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(metadataPath)
+		if err != nil {
+			return err
+		}
+		var metadata struct{ Name, Version string }
+		if json.Unmarshal(raw, &metadata) != nil || metadata.Name != "@openai/codex" || !componentVersion.MatchString(metadata.Version) {
+			return errors.New("镜像源未返回有效的 Codex 最新版信息")
+		}
+		version = metadata.Version
+		if c.Version == version {
+			return nil
+		}
+	}
 	nativeVersion := version + "-linux-" + arch
 	cache := filepath.Join(a.P.Data, "cache", "codex-"+nativeVersion)
 	if err = os.MkdirAll(cache, 0700); err != nil {
 		return err
 	}
-	registry := strings.TrimRight(a.Network.normalized().NPMRegistry, "/")
 	metadataPath := filepath.Join(cache, "metadata.json")
 	if err = a.componentDownload(ctx, registry+"/@openai%2fcodex/"+nativeVersion, metadataPath); err != nil {
 		return err

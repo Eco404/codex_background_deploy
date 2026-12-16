@@ -156,7 +156,9 @@ CLI 默认使用官方源并沿用代理环境；修改仍需确认或显式 `--
 
 ## 安装与维护
 
-先运行 `inspect` 查看候选；默认优先复用运行安装器的终端 PATH 中的兼容 Codex，保存入口路径以跟随符号链接更新。未检测到兼容 CLI 时，须指定已有路径或明确选择安装。`--codex managed` 明确下载工具管理的版本。后台方式自动选择可用 systemd，否则识别容器；可明确指定。
+先运行 `inspect` 查看候选。默认优先复用终端 PATH 中的兼容 Codex，保存入口路径以跟随符号链接更新。`--codex managed` 新装时通过 npm 全局安装 `@openai/codex`，可传 `--version` 指定版本。优先使用现有 Node 和 npm，缺少时先安装 Node。系统全局目录不可写时使用用户前缀 `~/.local`。全局软件包由 npm 管理，卸载核心会保留它。已有独立版继续使用原有版本管理方式。后台自动选择可用的 systemd 或容器，也可明确指定。
+
+卸载后重新部署时，选择原扩展根目录。安装器识别仍有插件清单和 Linux 平台目录的 Codex 扩展，并在安装时补建缺失的桥接入口。自动巡检会跳过尚未写入入口的插件。
 
 ```bash
 ./codex-bg install --extension-root "$HOME/.vscode-server/extensions" --dry-run
@@ -168,7 +170,7 @@ CLI 默认使用官方源并沿用代理环境；修改仍需确认或显式 `--
 ./codex-bg update                  # 更新本工具到当前运行的安装包版本
 ./codex-bg update --dry-run        # 只读预览，含 Go 4.x 旧目录布局升级计划
 ./codex-bg update --wait-idle 30m   # 最多等待30分钟，连续空闲后更新；仍需确认
-./codex-bg update --version 0.153.4 # 仅工具管理的Codex支持升级
+./codex-bg update --version latest # 将本工具安装的独立版 Codex CLI 更新到最新版
 ./codex-bg rollback TRANSACTION_ID
 ./codex-bg recover
 ./codex-bg uninstall
@@ -211,7 +213,7 @@ Node 和 Miniconda 新安装默认启用终端集成，CodexApp 同时安装 Nod
 
 识别到 code-server 容器后，「可选组件」显示「code-server 图标替换 (branding)」。可使用自动检测的目录，也可手动输入含 `favicon.ico`、`favicon-dark-support.svg` 和四个 PWA 图标的 media 目录绝对路径。命令行使用 `./install.sh component install branding --media-dir /实际路径/src/browser/media`。安装前检查图标文件和目录写入权限。
 
-Node 默认版本为 v22.20.0，Codex 默认为 0.153.4，CodexApp 默认为 0.1.90。Miniconda 支持指定官方安装器版本，默认 latest。
+Node 默认版本为 v22.20.0，CodexApp 默认为 0.1.90。Codex CLI 的 npm 全局安装和独立安装（`--codex standalone`）均默认使用 latest，也可以通过 `--version` 指定版本。Miniconda 支持指定官方安装器版本，默认 latest。
 
 复用环境默认只解除本工具引用，不删除其目录，不擅自升级或切换外部默认版本。CodexApp 的外部 npm 安装另提供明确确认后更新或删除程序包的选项，见下文。Node出现用户新增global包、Conda有用户环境时，整目录删除会被阻止。组件安装失败保留可诊断状态，不误报成功；Node/Conda暂采用明确卸载后重装的版本维护方式，不提供原位升级。
 

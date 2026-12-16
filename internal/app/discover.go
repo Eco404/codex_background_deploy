@@ -185,21 +185,23 @@ func (a *App) Discover(ctx context.Context) (Inventory, error) {
 	if c := a.S.Components["codexapp"]; c != nil {
 		add("codexapp", codexappExecutable(c), "registered CodexApp")
 	}
-	for _, root := range discoveryRoots(home, a.S.SelectedRoots) {
-		dirs, _ := filepath.Glob(filepath.Join(root, "openai.chatgpt-*"))
-		sort.Strings(dirs)
-		for _, dir := range dirs {
-			entries, _ := filepath.Glob(filepath.Join(dir, "bin/*/codex"))
-			for _, entry := range entries {
-				if !executable(entry) {
-					continue
-				}
-				head := readPrefix(entry, 8192)
-				ext := Extension{Root: root, Directory: dir, Entry: entry, Version: strings.TrimPrefix(filepath.Base(dir), "openai.chatgpt-"), Product: filepath.Base(filepath.Dir(root)), Hooked: strings.Contains(head, Marker), ForeignHook: bridgeEntry(head)}
-				inv.Extensions = append(inv.Extensions, ext)
-				if !ext.Hooked && !ext.ForeignHook {
-					add("codex", entry, "extension bundled CLI")
-				}
+	roots := append([]string{}, a.S.SelectedRoots...)
+	roots = append(roots, a.S.PreviousRoots...)
+	for _, root := range discoveryRoots(home, roots) {
+		if !directoryExists(root) {
+			continue
+		}
+		inv.ExtensionRoots = append(inv.ExtensionRoots, root)
+		extensions, err := scanRoot(root)
+		if err != nil {
+			inv.Warnings = append(inv.Warnings, err.Error())
+			continue
+		}
+		for _, ext := range extensions {
+			ext.Product = filepath.Base(filepath.Dir(root))
+			inv.Extensions = append(inv.Extensions, ext)
+			if !ext.MissingEntry && !ext.Hooked && !ext.ForeignHook && executable(ext.Entry) {
+				add("codex", ext.Entry, "extension bundled CLI")
 			}
 		}
 	}

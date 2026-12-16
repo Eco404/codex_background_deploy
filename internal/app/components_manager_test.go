@@ -48,6 +48,50 @@ func TestComponentsDryRunDoesNotWrite(t *testing.T) {
 	}
 }
 
+func TestManagedCodexTerminalPath(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh"} {
+		t.Run(shell, func(t *testing.T) {
+			interpreter, err := exec.LookPath(shell)
+			if err != nil {
+				t.Skip(shell + " unavailable")
+			}
+			t.Setenv("SHELL", interpreter)
+			ctx := context.Background()
+			a, _ := managedCodexRollbackFixture(t, true)
+			opts := InstallOptions{CodexPath: "managed"}
+			rc := filepath.Join(a.P.Home, "."+shell+"rc")
+			engineFile(t, rc, "# user settings\n")
+			if err := a.installExtras(ctx, opts); err != nil {
+				t.Fatal(err)
+			}
+			cli := a.componentBinary("codex-cli")
+			probe := func(path, version string) {
+				t.Helper()
+				cmd := exec.Command(interpreter, "-c", `. "$1" && . "$1" && codex --version && echo "$PATH"`, shell, rc)
+				cmd.Env = []string{"HOME=" + a.P.Home, "PATH=" + path}
+				out, err := cmd.CombinedOutput()
+				if err != nil || string(out) != version+"\n"+path+":"+filepath.Dir(cli)+"\n" {
+					t.Fatalf("unexpected terminal output: %q, %v", out, err)
+				}
+			}
+			external := filepath.Join(a.P.Home, "user bin")
+			probe(external, "codex-cli 1.0.0")
+			engineFile(t, filepath.Join(external, "codex"), "#!/bin/sh\necho external\n")
+			probe(external, "external")
+			if err := a.ManagedComponent(ctx, "configure", "codex-cli", ComponentOptions{Yes: true}); err != nil {
+				t.Fatal(err)
+			}
+			if engineRead(t, rc) != "# user settings\n" {
+				t.Fatal("disabling terminal command did not restore original profile")
+			}
+			if err := a.ManagedComponent(ctx, "configure", "codex-cli", ComponentOptions{Shell: shell, ShellIntegration: true, Yes: true}); err != nil {
+				t.Fatal(err)
+			}
+			probe("/empty", "codex-cli 1.0.0")
+		})
+	}
+}
+
 func TestComponentShellRecovery(t *testing.T) {
 	ctx := context.Background()
 	for name, version := range map[string]string{"node": "v22.20.0", "miniconda": "conda 25.1.1"} {
@@ -210,8 +254,8 @@ func TestComponentsCodexInstallerPrivateHomeAndCoreReference(t *testing.T) {
 			if testEnv(env, "CODEX_HOME") == a.S.CodexHome {
 				t.Fatal("real auth path used")
 			}
-			if args[len(args)-1] != "0.153.4" {
-				t.Fatal("fixed version lost")
+			if args[len(args)-1] != "latest" || testEnv(env, "CODEX_RELEASE") != "latest" {
+				t.Fatal("new standalone installations must request the latest release")
 			}
 			return nil, nil
 		default:
@@ -224,6 +268,9 @@ func TestComponentsCodexInstallerPrivateHomeAndCoreReference(t *testing.T) {
 	candidate, err := a.InstallManagedCodex(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if candidate.Version != "0.153.4" {
+		t.Fatalf("expected resolved version, got %q", candidate.Version)
 	}
 	a.S.Installed = true
 	a.S.Codex = candidate

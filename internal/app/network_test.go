@@ -196,6 +196,9 @@ func TestMirroredNativeCodexUsesPinnedPackageWithoutNode(t *testing.T) {
 						t.Fatalf("mirror bypassed: %s", raw)
 					}
 					data := payload
+					if strings.HasSuffix(raw, "/@openai%2fcodex/latest") {
+						data = []byte(`{"name":"@openai/codex","version":"0.153.4"}`)
+					}
 					if strings.HasSuffix(raw, "/"+version) {
 						data = metadata
 					}
@@ -212,7 +215,7 @@ func TestMirroredNativeCodexUsesPinnedPackageWithoutNode(t *testing.T) {
 				t.Fatalf("unnecessary dependency executed: %s", name)
 				return nil, nil
 			}
-			candidate, err := a.InstallManagedCodex(context.Background(), "0.153.4")
+			candidate, err := a.InstallManagedCodex(context.Background(), "")
 			if badDigest {
 				if err == nil || verified {
 					t.Fatal("invalid package executed")

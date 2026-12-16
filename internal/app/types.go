@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const Version = "4.4.8"
+const Version = "4.4.9"
 const Marker = "codex-bg managed extension entry v4"
 
 type Paths struct{ Home, Installer, Data, Runtime, Socket string }
@@ -27,6 +27,7 @@ type Extension struct {
 	Root, Directory, Entry, Version, Product string
 	Hooked                                   bool
 	ForeignHook                              bool
+	MissingEntry                             bool
 }
 type Inventory struct {
 	Host, User              string
@@ -38,6 +39,7 @@ type Inventory struct {
 	CodeServerProduct       string
 	Candidates              map[string][]Candidate
 	Extensions              []Extension
+	ExtensionRoots          []string
 	Warnings                []string
 }
 type Binding struct {
@@ -77,6 +79,7 @@ type State struct {
 	Components         map[string]*Component `json:"components"`
 	Files              []ManagedFile         `json:"files"`
 	SelectedRoots      []string              `json:"selected_roots"`
+	PreviousRoots      []string              `json:"previous_roots,omitempty"`
 	RecoveryMissing    []string              `json:"recovery_missing,omitempty"`
 	LingerOwned        bool                  `json:"linger_owned"`
 	AutoRestart        *bool                 `json:"auto_restart,omitempty"`

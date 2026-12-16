@@ -203,6 +203,31 @@ func TestUINetworkChoicePrecedesInstallAndCanBeEdited(t *testing.T) {
 	}
 }
 
+func TestUICodexShellIntegration(t *testing.T) {
+	t.Setenv("SHELL", "/bin/bash")
+	a := componentTestApp(t)
+	m := &uiModel{app: a, ctx: context.Background()}
+	m.installWizard()
+	m.options.CodexPath = "managed"
+	m.installComponents()
+	uiChooseTest(t, m, "Codex CLI · 终端配置")
+	uiChooseTest(t, m, "[x] 启用终端集成")
+	uiChooseTest(t, m, "继续预览")
+	if m.options.codexShellOptions().ShellIntegration || hasString(m.options.Components, "codex-cli") {
+		t.Fatal("shell opt-out lost or CLI queued for a second install")
+	}
+	a.S.Installed = true
+	a.S.Components["codex-cli"] = &Component{Name: "codex-cli", Ownership: "managed", Status: "installed", Path: a.componentRoot("codex-cli")}
+	m.components()
+	uiChooseTest(t, m, "Codex CLI")
+	uiChooseTest(t, m, "配置 / 修复终端集成")
+	uiChooseTest(t, m, "选择 zsh")
+	uiChooseTest(t, m, "继续预览")
+	if m.screen != "confirm" || !strings.Contains(m.detail, ".zshrc") || !strings.Contains(m.detail, a.componentBinary("codex-cli")) {
+		t.Fatalf("missing CLI shell repair preview: %q", m.detail)
+	}
+}
+
 func TestUIBrandingManualMediaDirectory(t *testing.T) {
 	a := componentTestApp(t)
 	root := t.TempDir()
