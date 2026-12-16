@@ -152,7 +152,7 @@ func TestUICancellingBrandingInputDoesNotEnableAddon(t *testing.T) {
 	m := &uiModel{networkReady: true, app: &App{}, inventory: Inventory{Container: true, MediaDir: t.TempDir()}}
 	m.installWizard()
 	m.installComponents()
-	uiChooseTest(t, m, "[ ] branding")
+	uiChooseTest(t, m, "[ ] code-server 图标替换 (branding)")
 	if m.screen != "input" {
 		t.Fatal("expected branding target prompt")
 	}

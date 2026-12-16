@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 func (a *App) installApti(ctx context.Context, c *Component) error {
@@ -77,28 +79,64 @@ mv "$TMP" "$LIST"
 	c.Options["command"] = filepath.Join(c.Path, "apti")
 	return nil
 }
-func (a *App) installBranding(ctx context.Context, c *Component, opt ComponentOptions) error {
-	inv, err := a.Discover(ctx)
-	if err != nil {
-		return err
-	}
+func (inv Inventory) codeServerContainer() bool {
 	if !inv.Container {
-		return errors.New("branding is supported only in code-server containers")
+		return false
 	}
-	media := opt.MediaDir
+	if inv.CodeServerProduct != "" || inv.MediaDir != "" {
+		return true
+	}
+	for _, c := range inv.Candidates["code-server"] {
+		if c.Compatible {
+			return true
+		}
+	}
+	return false
+}
+
+func discoverCodeServerMedia(product string) string {
+	paths := []string{os.Getenv("CODE_SERVER_MEDIA_DIR")}
+	if product != "" {
+		root := filepath.Dir(filepath.Dir(filepath.Dir(product)))
+		paths = append(paths, filepath.Join(root, "src/browser/media"), filepath.Join(root, "out/browser/media"))
+	}
+	paths = append(paths, "/usr/lib/code-server/src/browser/media", "/usr/local/lib/code-server/src/browser/media")
+	for _, path := range paths {
+		if directoryExists(path) {
+			return path
+		}
+	}
+	return ""
+}
+
+func brandingDirectory(inv Inventory, media string) (string, error) {
+	if !inv.Container {
+		return "", errors.New("图标替换仅适用于 code-server 容器")
+	}
 	if media == "" {
 		media = inv.MediaDir
 	}
-	if media == "" {
-		return errors.New("code-server media directory not found")
+	if !filepath.IsAbs(media) || !directoryExists(media) {
+		return "", errors.New("请输入包含 favicon.ico 和 PWA 图标的 media 目录绝对路径")
 	}
-	media, err = filepath.Abs(media)
+	if unix.Access(media, unix.W_OK) != nil && !inv.Privileged {
+		return "", errors.New("图标目录不可写，且没有可用的免密 sudo")
+	}
+	entries, err := componentAssets.ReadDir("branding")
 	if err != nil {
-		return err
+		return "", err
 	}
-	if s, e := os.Stat(media); e != nil || !s.IsDir() {
-		return errors.New("invalid branding directory")
+	for _, entry := range entries {
+		target := filepath.Join(media, entry.Name())
+		if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() {
+			return "", fmt.Errorf("图标文件缺失或不可用：%s", target)
+		}
 	}
+	return filepath.Clean(media), nil
+}
+
+func (a *App) installBranding(ctx context.Context, c *Component, opt ComponentOptions) error {
+	media := opt.MediaDir
 	c.Options["media"] = media
 	entries, err := componentAssets.ReadDir("branding")
 	if err != nil {

@@ -133,12 +133,6 @@ func (a *App) Discover(ctx context.Context) (Inventory, error) {
 			}
 		}
 	}
-	for _, p := range []string{os.Getenv("CODE_SERVER_MEDIA_DIR"), "/usr/lib/code-server/src/browser/media", "/usr/local/lib/code-server/src/browser/media"} {
-		if s, e := os.Stat(p); e == nil && s.IsDir() {
-			inv.MediaDir = p
-			break
-		}
-	}
 	type located struct{ kind, path, source string }
 	locations := []located{}
 	add := func(kind, p, source string) {
@@ -285,6 +279,7 @@ func (a *App) Discover(ctx context.Context) (Inventory, error) {
 	}
 	if inv.Container {
 		inv.CodeServerProduct = discoverCodeServerProduct(inv.Candidates["code-server"])
+		inv.MediaDir = discoverCodeServerMedia(inv.CodeServerProduct)
 		if inv.CodeServerProduct != "" && os.Getenv("EXTENSIONS_GALLERY") != "" {
 			inv.Warnings = append(inv.Warnings, "EXTENSIONS_GALLERY 环境变量覆盖插件源；请先在容器配置中处理该覆盖")
 		}

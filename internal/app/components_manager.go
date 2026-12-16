@@ -94,7 +94,7 @@ func (a *App) componentRunOutput(ctx context.Context, env map[string]string, str
 		lines.flush()
 		b = buffer.Bytes()
 	} else {
-		b, err = cmd.CombinedOutput()
+		b, err = commandOutput(cmd)
 	}
 	if err != nil {
 		return b, fmt.Errorf("%s: %w: %s", name, err, a.Network.redact(strings.TrimSpace(string(b))))
@@ -102,6 +102,21 @@ func (a *App) componentRunOutput(ctx context.Context, env map[string]string, str
 	a.progress("完成 %s", filepath.Base(name))
 	return b, nil
 }
+
+func commandOutput(cmd *exec.Cmd) ([]byte, error) {
+	if len(cmd.Args) != 2 || cmd.Args[1] != "--version" {
+		return cmd.CombinedOutput()
+	}
+	// Startup warnings can contain unrelated version numbers.
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+		out = append(out, stderr.Bytes()...)
+	}
+	return out, err
+}
+
 func (a *App) componentDirs() error {
 	if err := a.EnsureData(); err != nil {
 		return err
@@ -131,9 +146,33 @@ func (a *App) ComponentAction(ctx context.Context, action, name string, opt Comp
 				fmt.Fprintf(a.Out, "%s: absent\n", name)
 			} else {
 				fmt.Fprintf(a.Out, "%s: %s (%s) %s\n", name, c.Status, c.Ownership, c.Path)
+				if shellComponent(name) {
+					fmt.Fprintln(a.Out, shellStatus(c))
+				}
 			}
 		}
 		return nil
+	}
+	if (shellComponent(name) || opt.InstallNode) && (action == "install" || action == "plan" || action == "configure") {
+		if _, err := opt.shellTarget(); err != nil {
+			return err
+		}
+		if (action == "plan" || opt.DryRun) && a.Out != nil {
+			fmt.Fprintln(a.Out, opt.shellSummary())
+		}
+	}
+	if name == "branding" && (action == "install" || action == "plan") && a.S.Components[name] == nil {
+		inv, err := a.Discover(ctx)
+		if err != nil {
+			return err
+		}
+		opt.MediaDir, err = brandingDirectory(inv, opt.MediaDir)
+		if err != nil {
+			return err
+		}
+		if a.Out != nil {
+			fmt.Fprintln(a.Out, "code-server 图标目录", opt.MediaDir)
+		}
 	}
 	if action == "plan" || opt.DryRun {
 		if name == "codexapp" && (action == "update" || action == "uninstall") {
@@ -172,8 +211,11 @@ func (a *App) ComponentAction(ctx context.Context, action, name string, opt Comp
 		}
 		return a.removeComponent(ctx, name)
 	case "configure":
+		if shellComponent(name) {
+			return a.configureShell(ctx, a.S.Components[name], opt)
+		}
 		if name != "codexapp" {
-			return errors.New("configure is supported for CodexApp; shell choices require explicit reinstall")
+			return errors.New("仅 CodexApp、Node 和 Miniconda 支持配置")
 		}
 		return a.configureCodexApp(ctx, a.S.Components[name], opt)
 	case "repair":
@@ -286,14 +328,10 @@ func (a *App) ComponentAction(ctx context.Context, action, name string, opt Comp
 		_ = a.Save()
 		return err
 	}
-	if opt.ShellIntegration && (name == "node" || name == "miniconda") {
-		if err = a.integrateShell(c, opt); err != nil {
-			c.Status = "failed"
-			_ = a.Save()
-			return err
-		}
-	}
 	c.Status = "installed"
+	if shellComponent(name) {
+		return a.finishShell(c, opt)
+	}
 	if err = a.Save(); err != nil {
 		return err
 	}
@@ -349,8 +387,8 @@ func (a *App) reuseComponent(ctx context.Context, name string, opt ComponentOpti
 	if name == "codexapp" && (opt.PasswordFile != "" || opt.Configure) {
 		return a.configureCodexApp(ctx, c, opt)
 	}
-	if opt.ShellIntegration && (name == "node" || name == "miniconda") {
-		return a.integrateShell(c, opt)
+	if opt.ShellIntegration && shellComponent(name) {
+		return a.finishShell(c, opt)
 	}
 	return nil
 }

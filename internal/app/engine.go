@@ -217,6 +217,19 @@ func (a *App) PlanInstall(ctx context.Context, opt InstallOptions) (Inventory, I
 		fmt.Fprintln(a.Out, p.Summary())
 	}
 	for _, name := range opt.Components {
+		options := opt.ComponentOptions[name]
+		if shellComponent(name) || options.InstallNode {
+			if _, err := options.shellTarget(); err != nil {
+				return inv, opt, err
+			}
+		}
+		if name == "branding" {
+			media, err := brandingDirectory(inv, options.MediaDir)
+			if err != nil {
+				return inv, opt, err
+			}
+			fmt.Fprintln(a.Out, "code-server 图标目录", media)
+		}
 		if name == "marketplace" {
 			if e := a.planMarketplace(inv); e != nil {
 				return inv, opt, e
@@ -344,7 +357,7 @@ func (a *App) ManagedComponent(ctx context.Context, action, name string, opt Com
 		}
 	}
 	if name == "codexapp" && opt.InstallNode && (action == "install" || action == "configure") {
-		if e = a.ComponentAction(ctx, "install", "node", ComponentOptions{Path: "managed", ShellIntegration: opt.ShellIntegration, Yes: opt.Yes}); e != nil {
+		if e = a.ComponentAction(ctx, "install", "node", ComponentOptions{Path: "managed", ShellIntegration: opt.ShellIntegration, Shell: opt.Shell, Yes: opt.Yes}); e != nil {
 			return e
 		}
 	}

@@ -291,7 +291,7 @@ func (a *App) Run(ctx context.Context, name string, args ...string) ([]byte, err
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = env
-	return cmd.CombinedOutput()
+	return commandOutput(cmd)
 }
 func setEnv(env []string, key, value string) []string {
 	out := make([]string, 0, len(env)+1)

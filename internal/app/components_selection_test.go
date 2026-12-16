@@ -11,6 +11,31 @@ import (
 	"testing"
 )
 
+func TestManagedCodexVersionUsesStdout(t *testing.T) {
+	a := componentTestApp(t)
+	c := &Component{Path: a.componentRoot("codex-cli"), Version: "0.153.4"}
+	binary := filepath.Join(c.Path, "bin", "codex")
+	for _, tc := range []struct {
+		name, stdout, stderr, status, wantError string
+	}{
+		{"warning", "codex-cli 0.153.4", "WARNING: could not create PATH aliases", "0", ""},
+		{"wrong version", "codex-cli 0.153.5", "codex-cli 0.153.4", "0", "selection differs"},
+		{"failed command", "codex-cli 0.153.4", "probe failure", "1", "probe failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engineFile(t, binary, "#!/bin/sh\necho '"+tc.stdout+"'\necho '"+tc.stderr+"' >&2\nexit "+tc.status+"\n")
+			err := a.verifyManagedCodexSelection(context.Background(), c)
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("want %q, got %v", tc.wantError, err)
+			}
+		})
+	}
+}
+
 func managedCodexRollbackFixture(t *testing.T, oldHasHost bool) (*App, *bool) {
 	t.Helper()
 	a := controlApp(t, "stopped")

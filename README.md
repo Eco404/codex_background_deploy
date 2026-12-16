@@ -113,7 +113,8 @@ rm -f ./codex-bg
 | Node / Miniconda | 可选开发环境，优先复用已有兼容安装；独立安装可选择是否加入终端环境 |
 | CodexApp | 可选 WebUI，普通 Linux 和容器均可用；需要可用的核心后台及 Node/npm |
 | 微软官方插件源 | 将 code-server 的 Open VSX 切换为微软 Marketplace，仅支持的容器中提供 |
-| apti / 图标替换 | 仅满足相应权限和资源条件的容器中提供 |
+| apti | 在支持 apt 且具备安装权限的容器中提供 |
+| code-server 图标替换 | 识别到 code-server 容器后显示，可手动指定图标目录 |
 
 这些组件均默认不选。CodexApp 的密码文件路径可以留空：首次生成随机密码，已有密码则保留；界面会显示保存路径。
 

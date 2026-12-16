@@ -170,6 +170,7 @@ func TestUIOptionalComponentsStayDisabledAndCollectOptionsBeforeInstall(t *testi
 	m.onInput(m, "/private/password.txt")
 	m.onInput(m, "8214")
 	uiChooseTest(t, m, "同时安装 Node")
+	uiChooseTest(t, m, "继续预览")
 	opt, ok := m.options.ComponentOptions["codexapp"]
 	if !ok || opt.Version != "0.1.90" || opt.PasswordFile != "/private/password.txt" || opt.Port != "8214" {
 		t.Fatalf("lost component options: %+v", opt)
@@ -195,7 +196,9 @@ func TestUICodexAppNodeDependencyRequiresFinalConfirmation(t *testing.T) {
 	if cmd != nil || called {
 		t.Fatal("dependency selection executed mutation")
 	}
-	if m.screen != "confirm" || !strings.Contains(m.detail, "同时安装 Node：true") {
+	uiChooseTest(t, m, "选择 zsh")
+	uiChooseTest(t, m, "继续预览")
+	if m.screen != "confirm" || !strings.Contains(m.detail, "同时安装 Node：true") || !strings.Contains(m.detail, ".zshrc") {
 		t.Fatal("preview omitted dependency")
 	}
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -207,7 +210,7 @@ func TestUICodexAppNodeDependencyRequiresFinalConfirmation(t *testing.T) {
 		t.Fatal("confirmed mutation not asynchronous")
 	}
 	cmd()
-	if !called || !received.InstallNode {
+	if !called || !received.InstallNode || received.Shell != "zsh" {
 		t.Fatal("dependency authorization lost")
 	}
 }

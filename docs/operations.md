@@ -199,7 +199,19 @@ Node、Miniconda、CodexApp 在普通Linux和容器都可选，默认关闭。�
 ./codex-bg component uninstall branding
 ```
 
-Node/Conda新安装提供shell集成开关，默认开启；`--no-shell`关闭。受支持的bash/zsh只写一个可逆配置块，Conda不自动激活base，不复制整个profile到备份。Node版本默认v22.20.0，Codex默认0.153.4，CodexApp默认0.1.90；可传明确版本。Miniconda支持官方installer版本，默认latest。
+Node 和 Miniconda 新安装默认启用终端集成，CodexApp 同时安装 Node 时也可以选择。安装器优先使用 `$SHELL` 指定的 Bash 或 Zsh。变量为空或指向 sh、dash 时依次查找 Bash 和 Zsh。其他终端可手选目标或跳过。安装器只写入自己的配置块，Conda 默认不自动激活 base。
+
+终端集成失败后，可在「部署管理 → 可选组件 → node / miniconda → 配置 / 修复终端集成」选择目标。对于留有版本记录的安装失败项，安装器会先检查实际程序和版本。也可以在安装器目录执行以下命令。
+
+```bash
+./install.sh component configure miniconda --shell bash
+./install.sh component configure node --shell zsh
+./install.sh component configure node --no-shell
+```
+
+识别到 code-server 容器后，「可选组件」显示「code-server 图标替换 (branding)」。可使用自动检测的目录，也可手动输入含 `favicon.ico`、`favicon-dark-support.svg` 和四个 PWA 图标的 media 目录绝对路径。命令行使用 `./install.sh component install branding --media-dir /实际路径/src/browser/media`。安装前检查图标文件和目录写入权限。
+
+Node 默认版本为 v22.20.0，Codex 默认为 0.153.4，CodexApp 默认为 0.1.90。Miniconda 支持指定官方安装器版本，默认 latest。
 
 复用环境默认只解除本工具引用，不删除其目录，不擅自升级或切换外部默认版本。CodexApp 的外部 npm 安装另提供明确确认后更新或删除程序包的选项，见下文。Node出现用户新增global包、Conda有用户环境时，整目录删除会被阻止。组件安装失败保留可诊断状态，不误报成功；Node/Conda暂采用明确卸载后重装的版本维护方式，不提供原位升级。
 

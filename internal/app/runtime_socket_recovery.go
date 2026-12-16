@@ -221,57 +221,12 @@ func runtimeInactiveSocket(path string) error {
 	conn, err := net.DialTimeout("unix", path, 150*time.Millisecond)
 	if err == nil {
 		conn.Close()
-		return errors.New("socket still has an active listener")
+		return errRuntimeSocketActive
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	return fmt.Errorf("socket inactivity could not be established: %w", err)
-}
-
-// reclaimRuntimeSocketIfSafe handles sockets left by an upgraded or rebuilt
-// Codex process. A live listener is reusable; an inactive user-owned socket
-// entry can be removed even when old inode evidence is stale. Unknown regular
-// files and sockets owned by another user remain protected.
-func reclaimRuntimeSocketIfSafe(path string) error {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != uint32(os.Getuid()) || info.Mode()&os.ModeSocket == 0 && info.Mode()&os.ModeSymlink == 0 {
-		return errors.New("socket entry is not a user-owned socket or symlink")
-	}
-	if err := runtimeInactiveSocket(path); err != nil {
-		if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, os.ErrNotExist) {
-			return errRuntimeSocketActive
-		}
-	}
-	target := ""
-	if info.Mode()&os.ModeSymlink != 0 {
-		link, readErr := os.Readlink(path)
-		if readErr == nil {
-			target = link
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(path), target)
-			}
-			target = filepath.Clean(target)
-			if target != path {
-				if targetInfo, statErr := os.Lstat(target); statErr == nil && targetInfo.Mode()&os.ModeSocket != 0 && targetInfo.Sys().(*syscall.Stat_t).Uid == uint32(os.Getuid()) {
-					if runtimeInactiveSocket(target) == nil {
-						_ = os.Remove(target)
-					}
-				}
-			}
-		}
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
 }
 
 // Caller holds supervisor.lock throughout. The control lock also excludes live
@@ -284,15 +239,8 @@ func (a *App) recoverRuntimeSocketLocked(generation string) error {
 		return err
 	}
 	_, err := a.updateRuntimeControl(generation, func(c *runtimeControl) error {
-		if err := reclaimRuntimeSocketIfSafe(a.P.Socket); err != nil {
-			if errors.Is(err, errRuntimeSocketActive) {
-				return err
-			}
-			// Continue with recorded ownership checks for entries where the
-			// generic probe cannot establish safe reclamation.
-		} else {
-			a.runtimeStatus("socket-recovery", map[string]any{"ok": true, "code": "inactive_socket_reclaimed"})
-			return nil
+		if err := runtimeInactiveSocket(a.P.Socket); errors.Is(err, errRuntimeSocketActive) {
+			return err
 		}
 		proof, err := a.readRuntimeSocketOwnership()
 		if err != nil {

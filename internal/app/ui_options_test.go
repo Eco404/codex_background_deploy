@@ -203,6 +203,36 @@ func TestUINetworkChoicePrecedesInstallAndCanBeEdited(t *testing.T) {
 	}
 }
 
+func TestUIBrandingManualMediaDirectory(t *testing.T) {
+	a := componentTestApp(t)
+	root := t.TempDir()
+	inv := Inventory{Container: true, CodeServerProduct: filepath.Join(root, "lib/vscode/product.json")}
+	m := &uiModel{app: a, inventory: inv}
+	m.components()
+	uiChooseTest(t, m, "code-server 图标替换")
+	uiChooseTest(t, m, "安装 / 复用")
+	m.onInput(m, root)
+	if m.err == nil || m.screen == "confirm" || a.S.Components["branding"] != nil {
+		t.Fatal("incomplete directory accepted")
+	}
+	media := filepath.Join(root, "src/browser/media")
+	entries, err := componentAssets.ReadDir("branding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		engineFile(t, filepath.Join(media, entry.Name()), "original")
+	}
+	t.Setenv("CODE_SERVER_MEDIA_DIR", "")
+	if discoverCodeServerMedia(inv.CodeServerProduct) != media {
+		t.Fatal("media directory under custom installation missing")
+	}
+	m.onInput(m, media)
+	if m.screen != "confirm" || !strings.Contains(m.detail, media) {
+		t.Fatal("missing manual directory in preview")
+	}
+}
+
 func TestUIBlankCodexAppPasswordAcceptedWithoutMutation(t *testing.T) {
 	m := &uiModel{app: &App{}, component: "codexapp", componentAction: "install", networkReady: true}
 	m.codexAppOptions()
@@ -211,6 +241,7 @@ func TestUIBlankCodexAppPasswordAcceptedWithoutMutation(t *testing.T) {
 	}
 	m.onInput(m, "")
 	uiChooseTest(t, m, "同时安装 Node")
+	uiChooseTest(t, m, "继续预览")
 	if !strings.Contains(m.detail, "密码文件：") || m.screen != "confirm" {
 		t.Fatal("default credential path missing from preview")
 	}
@@ -289,6 +320,7 @@ func TestUIRegisteredNodeOverridesOtherDetectedCandidates(t *testing.T) {
 	}
 	m.componentConfirm()
 	uiChooseTest(t, m, "同时安装 Node")
+	uiChooseTest(t, m, "继续预览")
 	if hasString(m.options.Components, "node") || !m.options.ComponentOptions["codexapp"].InstallNode {
 		t.Fatal("incompatible plan not replaced")
 	}

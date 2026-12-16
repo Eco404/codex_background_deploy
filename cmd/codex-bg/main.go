@@ -432,12 +432,12 @@ func run(ctx context.Context, args []string) error {
 				}
 				fmt.Println(preview)
 			}
-			if positional[0] == "install" && positional[1] == "marketplace" {
-				if err := a.ManagedComponent(ctx, "plan", "marketplace", cop); err != nil {
+			if positional[0] == "install" && (positional[1] == "marketplace" || positional[1] == "branding") {
+				if err := a.ManagedComponent(ctx, "plan", positional[1], cop); err != nil {
 					return err
 				}
 			}
-			if (positional[0] == "install" && positional[1] != "marketplace") || (positional[0] == "update" && positional[1] == "codexapp") || cop.InstallNode {
+			if (positional[0] == "install" && positional[1] != "marketplace" && positional[1] != "branding") || (positional[0] == "update" && positional[1] == "codexapp") || cop.InstallNode {
 				fmt.Println(network.Summary())
 			}
 			if !confirm(yes, "确认组件操作："+strings.Join(positional, " ")) {
@@ -514,7 +514,9 @@ rollback TRANSACTION_ID [--yes] [--force]
 record-socket-owner [--yes] # 不重启，仅校验并登记当前 socket 归属
 uninstall [--yes] [--force]
 component install|update|configure|start|stop|repair|uninstall|status|plan NAME [--path PATH] [--version VERSION]
-  [--no-shell] [--password-file FILE] [--port PORT] [--configure] [--dry-run] [--yes]
+  [--shell bash|zsh | --no-shell] [--password-file FILE] [--port PORT] [--configure] [--dry-run] [--yes]
+  configure node|miniconda: 配置或修复终端集成，--no-shell 关闭
+  install branding [--media-dir DIR]: 替换 code-server 容器图标
   update codexapp: 版本留空查询最新版；保留密码、端口与桥接，失败恢复原版本
   update/uninstall codexapp --manage-external: 明确允许修改已复用的专用 npm 安装
   uninstall codexapp: 默认保留外部程序包，仅停止 Web 并解除引用

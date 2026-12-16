@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -199,17 +200,117 @@ func (a *App) installCodex(ctx context.Context, c *Component, version string) er
 	c.Version = version
 	return nil
 }
-func (a *App) integrateShell(c *Component, opt ComponentOptions) error {
-	shell := opt.Shell
+func shellComponent(name string) bool {
+	return name == "node" || name == "miniconda"
+}
+
+func detectShell() string {
+	shell := filepath.Base(os.Getenv("SHELL"))
+	switch shell {
+	case "bash", "zsh":
+		return shell
+	case ".", "sh", "dash":
+		for _, candidate := range []string{"bash", "zsh"} {
+			if _, err := exec.LookPath(candidate); err == nil {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
+func (opt ComponentOptions) shellTarget() (string, error) {
+	if !opt.ShellIntegration {
+		return "", nil
+	}
+	if opt.Shell == "" {
+		return detectShell(), nil
+	}
+	switch opt.Shell {
+	case "bash", "zsh":
+		return opt.Shell, nil
+	default:
+		return "", errors.New("终端集成仅支持 --shell bash、--shell zsh 或 --no-shell")
+	}
+}
+
+func canConfigureShell(c *Component) bool {
+	return c != nil && shellComponent(c.Name) && (c.Status == "installed" ||
+		(c.Status == "failed" && c.Ownership == "managed" && c.Version != ""))
+}
+
+func shellStatus(c *Component) string {
+	if pending := c.Options["shell_pending"]; pending != "" {
+		return "终端集成待修复：" + pending
+	}
+	if rc := c.Options["shell_file"]; rc != "" {
+		return "终端配置：" + rc
+	}
+	return "终端集成未启用"
+}
+
+func (opt ComponentOptions) shellSummary() string {
+	if !opt.ShellIntegration {
+		return "终端集成关闭"
+	}
+	shell, _ := opt.shellTarget()
 	if shell == "" {
-		shell = filepath.Base(os.Getenv("SHELL"))
+		return "未识别到 Bash 或 Zsh，将跳过终端集成"
+	}
+	return "终端配置：~/." + shell + "rc"
+}
+
+func (a *App) configureShell(ctx context.Context, c *Component, opt ComponentOptions) error {
+	if !canConfigureShell(c) {
+		return errors.New("请先完成 Node 或 Miniconda 安装")
+	}
+	output, err := a.componentRun(ctx, nil, a.componentBinary(c.Name), "--version")
+	if err != nil {
+		return err
+	}
+	if c.Status == "failed" && strings.TrimSpace(string(output)) != c.Version {
+		return fmt.Errorf("%s 的实际版本与安装记录不一致", c.Name)
+	}
+	c.Status = "installed"
+	return a.finishShell(c, opt)
+}
+
+func (a *App) finishShell(c *Component, opt ComponentOptions) error {
+	shell, err := opt.shellTarget()
+	if err != nil {
+		return err
+	}
+	if c.Options == nil {
+		c.Options = map[string]string{}
+	}
+	if shell == "" && opt.ShellIntegration {
+		a.progress("%s 已安装，未识别到 Bash 或 Zsh，可在组件菜单配置终端集成", c.Name)
+		return a.Save()
+	}
+	if current := c.Options["shell_file"]; current != "" && current != filepath.Join(a.P.Home, "."+shell+"rc") {
+		if err = a.removeShellIntegration(c); err != nil {
+			return err
+		}
+		delete(c.Options, "shell_file")
+		delete(c.Options, "shell_block")
+		delete(c.Options, "shell_created")
 	}
 	if shell == "" {
-		shell = "bash"
+		delete(c.Options, "shell_pending")
+		return a.Save()
 	}
-	if shell != "bash" && shell != "zsh" {
-		return errors.New("shell integration supports bash/zsh only; select --shell or disable integration")
+	c.Options["shell_pending"] = shell
+	if err = a.Save(); err != nil {
+		return err
 	}
+	if err = a.integrateShell(c, shell); err != nil {
+		return fmt.Errorf("%s 已安装，终端集成失败，可在组件菜单重新配置：%w", c.Name, err)
+	}
+	delete(c.Options, "shell_pending")
+	return a.Save()
+}
+
+func (a *App) integrateShell(c *Component, shell string) error {
 	rc := filepath.Join(a.P.Home, "."+shell+"rc")
 	old, err := os.ReadFile(rc)
 	created := os.IsNotExist(err)
@@ -223,6 +324,9 @@ func (a *App) integrateShell(c *Component, opt ComponentOptions) error {
 	begin := "# >>> codex-bg " + c.Name + " >>>"
 	end := "# <<< codex-bg " + c.Name + " <<<"
 	if strings.Contains(string(old), begin) {
+		if block := c.Options["shell_block"]; block != "" && c.Options["shell_file"] == rc && strings.Count(string(old), block) == 1 {
+			return nil
+		}
 		return errors.New("existing shell block has no ownership record")
 	}
 	bin := filepath.Dir(a.componentBinary(c.Name))
@@ -243,10 +347,7 @@ func (a *App) integrateShell(c *Component, opt ComponentOptions) error {
 	if err = a.Save(); err != nil {
 		return err
 	}
-	if err = a.ReplaceBytes(rc, append(old, []byte(block)...), mode); err != nil {
-		return err
-	}
-	return a.Save()
+	return a.ReplaceBytes(rc, append(old, []byte(block)...), mode)
 }
 func (a *App) removeShellIntegration(c *Component) error {
 	p := c.Options["shell_file"]

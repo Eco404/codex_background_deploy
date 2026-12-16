@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
 type uiCoreUpdate struct {
@@ -128,11 +126,8 @@ func (m *uiModel) componentInstallBlock(name string, installingCore bool) string
 			return "已有 apti 入口，保留原安装"
 		}
 	case "branding":
-		if !m.inventory.Container || m.inventory.MediaDir == "" {
-			return "未识别到容器中的 code-server 图标资源"
-		}
-		if unix.Access(m.inventory.MediaDir, unix.W_OK) != nil && !m.inventory.Privileged {
-			return "图标目录不可写，且没有可用的免密 sudo"
+		if !m.inventory.codeServerContainer() {
+			return "图标替换仅适用于 code-server 容器"
 		}
 	case "marketplace":
 		return marketplaceInstallBlock(m.inventory)
@@ -146,7 +141,7 @@ func (m *uiModel) componentNames() []string {
 		if name == "marketplace" && (!m.inventory.Container || m.inventory.CodeServerProduct == "") {
 			continue
 		}
-		if m.app.S.Components[name] != nil || m.componentInstallBlock(name, true) == "" {
+		if m.app.S.Components[name] != nil || (name == "branding" && m.inventory.codeServerContainer()) || m.componentInstallBlock(name, true) == "" {
 			names = append(names, name)
 		}
 	}

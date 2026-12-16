@@ -47,6 +47,80 @@ func TestComponentsDryRunDoesNotWrite(t *testing.T) {
 		t.Fatal("dry run wrote runtime")
 	}
 }
+
+func TestComponentShellRecovery(t *testing.T) {
+	ctx := context.Background()
+	for name, version := range map[string]string{"node": "v22.20.0", "miniconda": "conda 25.1.1"} {
+		t.Run(name, func(t *testing.T) {
+			a := componentTestApp(t)
+			c := &Component{Name: name, Version: version, Status: "failed", Ownership: "managed", Path: a.componentRoot(name)}
+			a.S.Components[name] = c
+			engineFile(t, a.componentBinary(name), "#!/bin/sh\necho 'warning 1.0.0' >&2\necho '"+version+"'\n")
+			rc := filepath.Join(a.P.Home, ".bashrc")
+			engineFile(t, rc, "# user\n")
+			t.Setenv("SHELL", "")
+			opt := ComponentOptions{ShellIntegration: true, Yes: true}
+			for _, shell := range []string{"", "bash", "zsh"} {
+				opt.Shell = shell
+				if err := a.ManagedComponent(ctx, "configure", name, opt); err != nil {
+					t.Fatal(err)
+				}
+				c = a.S.Components[name]
+				if c.Status != "installed" || c.Options["shell_pending"] != "" || strings.Count(engineRead(t, c.Options["shell_file"]), "# >>> codex-bg ") != 1 {
+					t.Fatalf("unexpected component after recovery: %+v", c)
+				}
+			}
+			if engineRead(t, rc) != "# user\n" || c.Options["shell_file"] != filepath.Join(a.P.Home, ".zshrc") {
+				t.Fatal("switching shells failed to preserve user configuration")
+			}
+			if err := a.ManagedComponent(ctx, "configure", name, ComponentOptions{Yes: true}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(a.P.Home, ".zshrc")); !os.IsNotExist(err) {
+				t.Fatal("disabling integration left the tool-created profile")
+			}
+		})
+	}
+}
+
+func TestComponentShellSelectionAndPendingIntegration(t *testing.T) {
+	a := componentTestApp(t)
+	t.Setenv("SHELL", "/bin/sh")
+	if detectShell() != "bash" {
+		t.Fatal("container shell did not fall back to bash")
+	}
+	t.Setenv("SHELL", "/usr/bin/fish")
+	node := filepath.Join(a.P.Home, "tools/bin/node")
+	engineFile(t, node, "#!/bin/sh\necho 'warning 1.0.0' >&2\necho v22.20.0\n")
+	opt := ComponentOptions{ShellIntegration: true, Yes: true, Path: node}
+	ctx := context.Background()
+	if err := a.ManagedComponent(ctx, "install", "node", opt); err != nil {
+		t.Fatal(err)
+	}
+	if a.S.Components["node"].Options["shell_file"] != "" {
+		t.Fatal("unexpected configuration for fish")
+	}
+	opt.Shell = "bash"
+	rc := filepath.Join(a.P.Home, ".bashrc")
+	if err := os.Mkdir(rc, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ManagedComponent(ctx, "configure", "node", opt); err == nil {
+		t.Fatal("unwritable profile reported success")
+	}
+	if err := a.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if c := a.S.Components["node"]; c.Status != "installed" || c.Options["shell_pending"] != "bash" {
+		t.Fatalf("lost installation or pending shell: %+v", c)
+	}
+	if err := os.Remove(rc); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ManagedComponent(ctx, "configure", "node", opt); err != nil {
+		t.Fatal(err)
+	}
+}
 func TestComponentsReusePreservesExternalAndShellChanges(t *testing.T) {
 	a := componentTestApp(t)
 	external := filepath.Join(t.TempDir(), "node")

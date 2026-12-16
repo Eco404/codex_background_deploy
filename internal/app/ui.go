@@ -630,6 +630,13 @@ func (m *uiModel) installComponents() {
 			}
 			for _, name := range m.options.Components {
 				opt := m.options.ComponentOptions[name]
+				if name == "branding" {
+					description += "\ncode-server 图标目录：" + opt.MediaDir
+					continue
+				}
+				if shellComponent(name) || opt.InstallNode {
+					description += "\n" + name + " · " + opt.shellSummary()
+				}
 				if name == "marketplace" {
 					description += "\n微软官方插件源：" + m.inventory.CodeServerProduct + "\n替换整个插件库来源；已是微软源则复用。需要手动重启 code-server 后生效，不安装任何插件。"
 					continue
@@ -654,6 +661,9 @@ func (m *uiModel) installComponents() {
 	m.menu("安装 · 后台保护与可选组件（核心不依赖 Node）", uiShow((*uiModel).backendMenu), items...)
 }
 func componentLabel(name string) string {
+	if name == "branding" {
+		return "code-server 图标替换 (branding)"
+	}
 	if name == "marketplace" {
 		return "微软官方插件源 (marketplace)"
 	}
@@ -692,10 +702,16 @@ func (m *uiModel) componentMenu() {
 		if m.component == "codexapp" && (c.Status == "installed" || c.Status == "available") {
 			actions = append([]string{"configure"}, actions...)
 		}
+		if canConfigureShell(c) {
+			actions = append([]string{"configure"}, actions...)
+		}
 	}
 	for _, action := range actions {
 		action := action
 		labels := map[string]string{"install": "安装 / 复用", "repair": "校验组件", "uninstall": "卸载 / 解除引用", "configure": "修改配置", "update": "更新 CodexApp"}
+		if shellComponent(m.component) {
+			labels["configure"] = "配置 / 修复终端集成"
+		}
 		if m.component == "codexapp" {
 			labels["uninstall"] = "卸载 CodexApp"
 		}
@@ -714,6 +730,13 @@ func (m *uiModel) componentMenu() {
 			m.componentOptions = ComponentOptions{Yes: true, ShellIntegration: true}
 			m.pendingCodexApp = nil
 			if action == "configure" {
+				if shellComponent(m.component) {
+					m.componentOptions.Shell = c.Options["shell_pending"]
+					if rc := c.Options["shell_file"]; rc != "" && m.componentOptions.Shell == "" {
+						m.componentOptions.Shell = strings.TrimSuffix(strings.TrimPrefix(filepath.Base(rc), "."), "rc")
+					}
+					return m.shellMenu()
+				}
 				return m.codexAppOptions()
 			}
 			if m.component == "codexapp" && (action == "update" || action == "uninstall") {
@@ -729,6 +752,9 @@ func (m *uiModel) componentMenu() {
 	m.menu("组件 · "+componentLabel(m.component), uiShow((*uiModel).components), items...)
 	if c != nil {
 		m.note = "状态：" + c.Status + " · " + c.Ownership + "\n路径：" + c.Path
+		if shellComponent(m.component) {
+			m.note += "\n" + shellStatus(c)
+		}
 	}
 	m.resultTo = uiShow((*uiModel).componentMenu)
 }
@@ -744,15 +770,17 @@ func (m *uiModel) componentCandidates() {
 		return
 	}
 	if m.component == "branding" {
-		m.ask("图标目标 media 绝对目录（留空采用检测结果）", func(m *uiModel, s string) tea.Cmd {
-			if s == "" {
-				s = m.inventory.MediaDir
-			}
-			if !strings.HasPrefix(s, "/") {
-				m.err = fmt.Errorf("请输入绝对路径")
+		prompt := "请输入 code-server 图标目录（包含 favicon.ico 的 media 绝对路径）"
+		if m.inventory.MediaDir != "" {
+			prompt = "图标目录（留空使用 " + m.inventory.MediaDir + "）"
+		}
+		m.ask(prompt, func(m *uiModel, s string) tea.Cmd {
+			media, err := brandingDirectory(m.inventory, s)
+			if err != nil {
+				m.err = err
 				return nil
 			}
-			m.componentOptions.MediaDir = s
+			m.componentOptions.MediaDir = media
 			return m.componentConfirm()
 		})
 		m.backTo = m.componentParent()
@@ -839,7 +867,8 @@ func (m *uiModel) componentConfirm() tea.Cmd {
 					delete(m.options.ComponentOptions, "node")
 				}
 				m.componentOptions.InstallNode = true
-				return m.finishComponentOptions()
+				m.componentOptions.ShellIntegration = true
+				return m.shellMenu()
 			}),
 			m.item("返回选择已有 Node", func(m *uiModel) tea.Cmd {
 				if m.componentForInstall {
@@ -857,18 +886,40 @@ func (m *uiModel) componentConfirm() tea.Cmd {
 			}))
 		return nil
 	}
-	if (m.component == "node" || m.component == "miniconda") && m.componentAction == "install" && m.componentOptions.Path == "managed" {
-		mark := "[ ] "
-		if m.componentOptions.ShellIntegration {
-			mark = "[x] "
-		}
-		m.menu("组件 · shell 集成", uiShow((*uiModel).componentCandidates), m.item(mark+"为交互 shell 添加本工具的初始化配置（默认开启）", func(m *uiModel) tea.Cmd {
-			m.componentOptions.ShellIntegration = !m.componentOptions.ShellIntegration
-			return m.componentConfirm()
-		}), m.item("继续预览", func(m *uiModel) tea.Cmd { return m.finishComponentOptions() }))
-		return nil
+	if shellComponent(m.component) && m.componentAction == "install" && m.componentOptions.Path == "managed" {
+		return m.shellMenu()
 	}
 	return m.finishComponentOptions()
+}
+
+func (m *uiModel) shellMenu() tea.Cmd {
+	back := uiShow((*uiModel).componentCandidates)
+	if m.componentAction == "configure" {
+		back = m.componentParent()
+	}
+	mark := "[ ] "
+	if m.componentOptions.ShellIntegration {
+		mark = "[x] "
+		if m.componentOptions.Shell == "" {
+			m.componentOptions.Shell = detectShell()
+		}
+	}
+	items := []uiItem{m.item(mark+"启用终端集成", func(m *uiModel) tea.Cmd {
+		m.componentOptions.ShellIntegration = !m.componentOptions.ShellIntegration
+		return m.shellMenu()
+	})}
+	if m.componentOptions.ShellIntegration {
+		for _, shell := range []string{"bash", "zsh"} {
+			items = append(items, m.item("选择 "+shell+"（~/."+shell+"rc）", func(m *uiModel) tea.Cmd {
+				m.componentOptions.Shell = shell
+				return m.shellMenu()
+			}))
+		}
+	}
+	items = append(items, m.item("继续预览", func(m *uiModel) tea.Cmd { return m.finishComponentOptions() }))
+	m.menu("组件 · shell 集成", back, items...)
+	m.note = m.componentOptions.shellSummary()
+	return nil
 }
 func (m *uiModel) codexAppNodeReady() bool {
 	if m.app != nil && m.app.S.Components["node"] != nil {
@@ -927,7 +978,17 @@ func (m *uiModel) finishComponentOptions() tea.Cmd {
 	}
 	name, action, opts := m.component, m.componentAction, m.componentOptions
 	next := func(m *uiModel) tea.Cmd {
-		detail := fmt.Sprintf("组件 %s · %s\n路径：%s\n版本：%s\n端口：%s\nshell 集成：%v\n同时安装 Node：%v", name, action, opts.Path, opts.Version, opts.Port, opts.ShellIntegration, opts.InstallNode)
+		detail := fmt.Sprintf("组件 %s · %s\n路径：%s\n版本：%s\n端口：%s\n同时安装 Node：%v", name, action, opts.Path, opts.Version, opts.Port, opts.InstallNode)
+		if shellComponent(name) && (action == "install" || action == "configure") || opts.InstallNode {
+			detail += "\n" + opts.shellSummary()
+		}
+		if name == "branding" {
+			media := opts.MediaDir
+			if c := m.app.S.Components[name]; c != nil {
+				media = c.Options["media"]
+			}
+			detail = componentLabel(name) + " · " + action + "\n图标目录：" + media
+		}
 		if name == "codexapp" && (action == "update" || action == "uninstall") {
 			var err error
 			detail, err = m.app.CodexAppOperationPlan(m.ctx, action, opts)
@@ -961,7 +1022,7 @@ func (m *uiModel) finishComponentOptions() tea.Cmd {
 		if name == "codexapp" && (action == "install" || action == "configure") && opts.PasswordFile == "" {
 			detail += "\n密码：保留现有密码；首次自动生成\n密码文件：" + m.app.CodexAppPasswordPath()
 		}
-		if (action == "install" && name != "marketplace") || (action == "update" && name == "codexapp") || opts.InstallNode {
+		if (action == "install" && name != "marketplace" && name != "branding") || (action == "update" && name == "codexapp") || opts.InstallNode {
 			detail += "\n" + m.app.Network.Summary()
 		}
 		return m.confirm(detail, action == "uninstall", func() tea.Msg {
@@ -971,7 +1032,7 @@ func (m *uiModel) finishComponentOptions() tea.Cmd {
 			return uiResult{err: m.actions.Component(m.ctx, action, name, opts), text: "组件操作完成"}
 		})
 	}
-	if (action == "install" && name != "marketplace") || (action == "update" && name == "codexapp") || opts.InstallNode {
+	if (action == "install" && name != "marketplace" && name != "branding") || (action == "update" && name == "codexapp") || opts.InstallNode {
 		return m.withNetwork(next)
 	}
 	return next(m)
