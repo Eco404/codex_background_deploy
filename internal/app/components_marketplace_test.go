@@ -124,6 +124,65 @@ func TestMarketplaceLifecyclePreservesOtherProductFieldsAndCentralizesBackups(t 
 	}
 }
 
+func TestMarketplaceImplicitGalleryLifecycle(t *testing.T) {
+	for _, product := range []string{
+		`{}`,
+		`{"version":"1.0","other":{"extensionsGallery":"nested"}}`,
+		"{\n  // default gallery\n  \"nameShort\": \"Code - OSS\",\n}\n",
+	} {
+		t.Run(product, func(t *testing.T) {
+			a, inv, _ := marketplaceFixture(t, fixtureOpenGallery)
+			engineFile(t, inv.CodeServerProduct, product)
+			ctx := context.Background()
+			c := marketplaceInstallFixture(t, a, inv)
+			if err := a.checkMarketplace(c); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.ComponentAction(ctx, "uninstall", "marketplace", ComponentOptions{Yes: true}); err != nil {
+				t.Fatal(err)
+			}
+			if got := engineRead(t, inv.CodeServerProduct); got != product {
+				t.Fatalf("restore changed product: %q", got)
+			}
+		})
+	}
+}
+
+func TestMarketplaceImplicitGalleryAfterRebuild(t *testing.T) {
+	a, inv, _ := marketplaceFixture(t, fixtureOpenGallery)
+	engineFile(t, inv.CodeServerProduct, `{"version":"1.0"}`)
+	ctx := context.Background()
+	c := marketplaceInstallFixture(t, a, inv)
+	rebuilt := `{"version":"2.0","feature":true}`
+	engineFile(t, inv.CodeServerProduct, rebuilt)
+	if err := a.ComponentAction(ctx, "repair", "marketplace", ComponentOptions{Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.checkMarketplace(c); err != nil {
+		t.Fatal(err)
+	}
+	// A later update can move the gallery to the end of the object.
+	engineFile(t, inv.CodeServerProduct, `{"version":"3.0","extensionsGallery":`+microsoftGallery+`}`)
+	if err := a.ComponentAction(ctx, "uninstall", "marketplace", ComponentOptions{Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := engineRead(t, inv.CodeServerProduct); got != `{"version":"3.0"}` {
+		t.Fatalf("uninstall failed to preserve updated product: %q", got)
+	}
+}
+
+func TestMarketplaceInvalidGalleryIsNotImplicit(t *testing.T) {
+	for _, invalid := range []string{"null", "false", "[]", `"url"`} {
+		a, inv, original := marketplaceFixture(t, invalid)
+		if err := a.installMarketplaceWithInventory(context.Background(), inv); err == nil {
+			t.Fatalf("invalid gallery %s accepted", invalid)
+		}
+		if engineRead(t, inv.CodeServerProduct) != original || a.S.Components["marketplace"] != nil {
+			t.Fatal("invalid product modified or registered")
+		}
+	}
+}
+
 func TestMarketplaceReappliesAfterRebuildWithoutRevertingNewProduct(t *testing.T) {
 	a, inv, original := marketplaceFixture(t, fixtureOpenGallery)
 	c := marketplaceInstallFixture(t, a, inv)

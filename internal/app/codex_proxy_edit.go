@@ -248,31 +248,11 @@ func proxyPatch(raw []byte, kind string, values map[string]proxyValue) ([]byte, 
 				out = append(append(append([]byte{}, out[:m.valueStart]...), []byte(value.Raw)...), out[m.end:]...)
 				continue
 			}
-			start, end := m.start, m.end
-			// Remove a following separator (including a trailing comma), or the
-			// preceding separator for the last member. Comments outside the removed
-			// member remain byte-for-byte intact.
-			limit := close
-			if found+1 < len(members) {
-				limit = members[found+1].start
-			}
-			comma := proxyJSONComma(out, m.end, limit)
-			if comma >= 0 {
-				out = append(out[:comma], out[comma+1:]...)
-			} else if found > 0 {
-				previous := members[found-1]
-				i := proxyJSONComma(out, previous.end, m.start)
-				if i >= 0 {
-					out = append(out[:i], out[i+1:]...)
-					start--
-					end--
-				}
-			}
-			out = append(out[:start], out[end:]...)
+			out = removeJSONMember(out, members, found, close)
 		} else if value.Present {
 			if len(members) > 0 {
 				last := members[len(members)-1]
-				hasComma := proxyJSONComma(out, last.end, close) >= 0
+				hasComma := jsonComma(out, last.end, close) >= 0
 				if !hasComma {
 					out = append(out[:last.end], append([]byte{','}, out[last.end:]...)...)
 					close++
@@ -287,33 +267,6 @@ func proxyPatch(raw []byte, kind string, values map[string]proxyValue) ([]byte, 
 		}
 	}
 	return out, nil
-}
-
-// Find punctuation only outside comments. Offset-preserving cleanJSONC intentionally
-// blanks trailing commas as well, so it cannot distinguish them from comments.
-func proxyJSONComma(b []byte, start, end int) int {
-	for i := start; i < end; i++ {
-		if b[i] == '/' && i+1 < end {
-			if b[i+1] == '/' {
-				for i < end && b[i] != '\n' {
-					i++
-				}
-				continue
-			}
-			if b[i+1] == '*' {
-				i += 2
-				for i+1 < end && !(b[i] == '*' && b[i+1] == '/') {
-					i++
-				}
-				i++
-				continue
-			}
-		}
-		if b[i] == ',' {
-			return i
-		}
-	}
-	return -1
 }
 
 func proxyClosingQuote(raw string, start int, quote byte) int {

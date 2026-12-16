@@ -638,7 +638,7 @@ func (m *uiModel) installComponents() {
 					description += "\n" + name + " · " + opt.shellSummary()
 				}
 				if name == "marketplace" {
-					description += "\n微软官方插件源：" + m.inventory.CodeServerProduct + "\n替换整个插件库来源；已是微软源则复用。需要手动重启 code-server 后生效，不安装任何插件。"
+					description += "\n微软官方插件源：" + m.inventory.CodeServerProduct + "\n切换整个插件库，缺少插件源字段时自动添加，已是微软源则复用。手动重启 code-server 后生效。"
 					continue
 				}
 				description += fmt.Sprintf("\n%s：path=%s version=%s port=%s password-file=%s 安装Node依赖=%v", name, opt.Path, opt.Version, opt.Port, opt.PasswordFile, opt.InstallNode)
@@ -1006,7 +1006,7 @@ func (m *uiModel) finishComponentOptions() tea.Cmd {
 			detail += "\n目标：" + target
 			switch action {
 			case "install":
-				detail += "\n替换此 code-server 的整个插件库；恢复所需的原配置保存在 installer-data，已是微软源则复用。\n需要手动重启 code-server 后生效，不安装任何插件。卸载时恢复原插件源。"
+				detail += "\n切换此 code-server 的整个插件库，缺少插件源字段时自动添加，已是微软源则复用。\n恢复所需的原配置保存在 installer-data，卸载时恢复原插件源。需要手动重启 code-server 后生效。"
 			case "uninstall":
 				detail += "\n恢复备份中的原插件源；需要重启 code-server 后生效。"
 				if c := m.app.S.Components[name]; c != nil && c.Ownership == "reused" {

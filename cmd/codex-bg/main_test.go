@@ -5,12 +5,65 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"codex-bg/internal/app"
 )
+
+func TestInstallerRefreshesCachedBinaryAfterRepositoryUpdate(t *testing.T) {
+	root := t.TempDir()
+	dist := filepath.Join(root, "dist")
+	if err := os.Mkdir(dist, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, contents string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, err := os.ReadFile("../../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(root, "install.sh")
+	write(entry, string(script))
+	cached := filepath.Join(root, "codex-bg")
+	write(cached, "#!/bin/sh\necho old\n")
+	name := "codex-bg-linux-" + runtime.GOARCH
+	release := "#!/bin/sh\necho updated\n"
+	write(filepath.Join(dist, name), release)
+	sums := filepath.Join(dist, "SHA256SUMS")
+	write(sums, app.HashBytes([]byte(release))+"  "+name+"\n")
+
+	start := func() os.FileInfo {
+		t.Helper()
+		out, err := exec.Command(entry, "--version").CombinedOutput()
+		if err != nil || string(out) != "updated\n" {
+			t.Fatalf("installer ran the wrong release: %q, %v", out, err)
+		}
+		info, err := os.Stat(cached)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	updated := start()
+	if !os.SameFile(updated, start()) {
+		t.Fatal("matching cached binary was replaced")
+	}
+	write(sums, app.HashBytes([]byte("next release"))+"  "+name+"\n")
+	if out, err := exec.Command(entry, "--version").CombinedOutput(); err == nil || !strings.Contains(string(out), "Release checksum mismatch") {
+		t.Fatalf("bad release was not rejected: %q, %v", out, err)
+	}
+	if data, err := os.ReadFile(cached); err != nil || string(data) != release {
+		t.Fatalf("failed refresh lost the working binary: %v", err)
+	}
+}
 
 func TestCoreUpdatePreviewAndUnconfirmedRunDoNotChangeDeployment(t *testing.T) {
 	for _, layout := range []int{2, 3} {

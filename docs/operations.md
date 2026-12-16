@@ -102,7 +102,7 @@ CLI 默认使用官方源并沿用代理环境；修改仍需确认或显式 `--
 ./codex-bg install --extension-root "$HOME/.local/share/code-server/extensions" --component marketplace
 ```
 
-只备份并替换 code-server 自身 `lib/vscode/product.json` 的 `extensionsGallery` 对象，其他产品字段、用户设置和其他 IDE 不变。搜索地址为 `https://marketplace.visualstudio.com/_apis/public/gallery`；详情页使用 `https://marketplace.visualstudio.com/items`，资源使用微软的 `vscode-unpkg.net` 模板。恢复所需的原配置和备份校验信息保存在 `installer-data/backups/`，当前应用值仍登记在运行配置中。已使用相同微软源时直接复用，不制造备份；解除引用也不会改动已有源。
+安装器备份 code-server 自身的 `lib/vscode/product.json`，只修改顶层的 `extensionsGallery`。使用内置 Open VSX 的版本可能省略此字段，启用时自动添加，卸载时移除。原有插件源配置会在卸载时恢复，同时保留 code-server 更新过的其他字段。搜索地址为 `https://marketplace.visualstudio.com/_apis/public/gallery`，详情页使用 `https://marketplace.visualstudio.com/items`，资源使用微软的 `vscode-unpkg.net` 模板。恢复材料保存在 `installer-data/backups/`。已使用相同微软源时直接复用。
 
 **启用或恢复后需要手动重启 code-server。** 安装器不重启当前 IDE；“配置已校验”不代表正在运行的 IDE 已重新加载。若容器设置了 `EXTENSIONS_GALLERY` 覆盖，先在容器启动配置中处理它，否则程序拒绝声称切源成功。下载代理不自动配置 IDE 日后的插件网络代理；如需设置，请单独选择“Codex 网络代理”并确认其对该 IDE 其他扩展的影响。插件能否安装或更新仍取决于 Marketplace 可用性、插件发布者及 code-server 的兼容性。
 

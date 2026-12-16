@@ -110,25 +110,48 @@ func productGallery(raw []byte) ([]byte, error) {
 			return value, nil
 		}
 	}
-	return nil, errors.New("code-server product.json 缺少 extensionsGallery；保留原配置")
+	// A missing top-level gallery selects code-server's built-in default.
+	return nil, nil
 }
 
 func replaceProductGallery(raw, gallery []byte) ([]byte, error) {
-	if _, err := productGallery(raw); err != nil {
+	const separator = ",\n  "
+	members, close, err := jsonMembers(raw)
+	if err != nil {
 		return nil, err
 	}
-	members, _, _ := jsonMembers(raw)
-	for _, member := range members {
+	for i, member := range members {
 		if member.key == "extensionsGallery" {
+			if gallery == nil {
+				// Undo the exact insertion when possible, including its indentation.
+				if i == 0 && bytes.HasPrefix(raw[member.end:], []byte(separator)) {
+					return append(bytes.Clone(raw[:member.start]), raw[member.end+len(separator):]...), nil
+				}
+				return removeJSONMember(bytes.Clone(raw), members, i, close), nil
+			}
 			out := append([]byte{}, raw[:member.valueStart]...)
 			out = append(out, gallery...)
 			return append(out, raw[member.end:]...), nil
 		}
 	}
-	return nil, errors.New("missing gallery")
+	if gallery == nil {
+		return raw, nil
+	}
+	// Insert before the first key so comments and trailing commas stay intact.
+	at := close
+	field := append([]byte(`"extensionsGallery": `), gallery...)
+	if len(members) > 0 {
+		at = members[0].start
+		field = append(field, separator...)
+	}
+	out := append(bytes.Clone(raw[:at]), field...)
+	return append(out, raw[at:]...), nil
 }
 
 func sameGallery(a, b []byte) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
 	canonical := func(raw []byte) string {
 		clean, err := cleanJSONC(raw)
 		if err != nil {
@@ -164,7 +187,9 @@ func (a *App) planMarketplace(inv Inventory) error {
 		return err
 	}
 	if a.Out != nil {
-		if sameGallery(gallery, []byte(microsoftGallery)) {
+		if gallery == nil {
+			fmt.Fprintf(a.Out, "插件源: 在 %s 新增 extensionsGallery，切换到微软官方 Marketplace\n恢复原件: %s/backups；卸载时移除新增字段，恢复内置源\n", inv.CodeServerProduct, a.maintenanceRoot())
+		} else if sameGallery(gallery, []byte(microsoftGallery)) {
 			fmt.Fprintf(a.Out, "插件源: 已是微软官方源，复用现状，不创建恢复备份\n目标: %s\n", inv.CodeServerProduct)
 		} else {
 			fmt.Fprintf(a.Out, "插件源: %s 的 extensionsGallery → 微软官方 Marketplace\n恢复原件: %s/backups；关闭选项时恢复原插件源\n", inv.CodeServerProduct, a.maintenanceRoot())
